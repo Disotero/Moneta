@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#17191d">
+  <title>Moneta — личные финансы</title>
+  <link rel="stylesheet" href="/src/styles.css">
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar" data-tauri-drag-region>
+      <a class="brand" href="#" data-page="home" aria-label="Moneta — главная">
+        <span class="brand-mark"><i data-lucide="chart-no-axes-column-increasing"></i></span>
+        <span>Moneta</span>
+      </a>
+      <div class="topbar-actions">
+        <button class="icon-button" id="quickSearchBtn" title="Поиск операций"><i data-lucide="search"></i></button>
+        <button class="icon-button" data-page="settings" title="Настройки"><i data-lucide="settings-2"></i></button>
+        <span class="window-divider" aria-hidden="true"></span>
+        <button class="icon-button window-control" id="winMinimize" title="Свернуть" aria-label="Свернуть"><i data-lucide="minus"></i></button>
+        <button class="icon-button window-control close" id="winClose" title="Закрыть" aria-label="Закрыть"><i data-lucide="x"></i></button>
+      </div>
+    </header>
+
+    <section class="page active" id="page-home">
+      <div class="page-heading">
+        <div><p class="eyebrow">ЛИЧНЫЕ ФИНАНСЫ</p><h1>Главная</h1></div>
+        <button class="period-button" id="homePeriod"><span>Декабрь 2026</span><i data-lucide="chevron-down"></i></button>
+      </div>
+      <article class="balance-card">
+        <div class="balance-card-top"><span>Общий баланс</span><span class="balance-trend"><i data-lucide="trending-up"></i></span></div>
+        <div class="balance-amount" id="totalBalance">48 750 ₽</div>
+        <div class="balance-caption">Текущий остаток</div>
+        <div class="balance-divider"></div>
+        <div class="income-expense">
+          <div><span class="metric-label"><i data-lucide="arrow-down-left"></i> Доходы</span><strong class="positive" id="homeIncome">75 000 ₽</strong></div>
+          <div><span class="metric-label"><i data-lucide="arrow-up-right"></i> Расходы</span><strong class="negative" id="homeExpense">26 250 ₽</strong></div>
+        </div>
+      </article>
+
+      <section class="section-block">
+        <div class="section-title-row"><h2>Расходы по категориям</h2><button class="text-button" data-page="analytics">Подробнее <i data-lucide="chevron-right"></i></button></div>
+        <article class="panel category-overview">
+          <div class="donut-wrap"><div class="donut" id="homeDonut"><div class="donut-center"><strong>26 250 ₽</strong><span>Всего</span></div></div></div>
+          <div class="legend" id="homeLegend">
+            <div class="legend-row"><span class="legend-dot green"></span><span>Продукты</span><b>35%</b></div>
+            <div class="legend-row"><span class="legend-dot blue"></span><span>Транспорт</span><b>22%</b></div>
+            <div class="legend-row"><span class="legend-dot purple"></span><span>Покупки</span><b>16%</b></div>
+            <div class="legend-row"><span class="legend-dot orange"></span><span>Прочее</span><b>27%</b></div>
+          </div>
+        </article>
+      </section>
+
+      <section class="section-block">
+        <div class="section-title-row"><h2>Последние операции</h2><button class="text-button" data-page="transactions">Все операции <i data-lucide="chevron-right"></i></button></div>
+        <div class="transaction-list compact" id="recentTransactions"></div>
+      </section>
+      <button class="primary-button wide" id="homeAdd"><i data-lucide="plus"></i> Добавить операцию</button>
+    </section>
+
+    <section class="page" id="page-analytics">
+      <div class="page-heading"><div><p class="eyebrow">ОБЗОР ФИНАНСОВ</p><h1>Аналитика</h1></div><button class="icon-button subtle" id="analyticsMonth" title="Месяц аналитики"><i data-lucide="calendar-days"></i></button></div>
+      <div class="segmented" id="analyticsPeriod">
+        <button data-period="week">Неделя</button><button class="selected" data-period="month">Месяц</button><button data-period="quarter">3 мес.</button><button data-period="year">Год</button>
+      </div>
+      <div class="stat-grid">
+        <article class="panel stat-card"><span class="metric-label"><i class="dot-icon green"></i> Доходы</span><strong class="positive" id="analyticsIncome">75 000 ₽</strong><small>За выбранный период</small></article>
+        <article class="panel stat-card"><span class="metric-label"><i class="dot-icon red"></i> Расходы</span><strong class="negative" id="analyticsExpense">26 250 ₽</strong><small>За выбранный период</small></article>
+      </div>
+      <section class="section-block">
+        <div class="section-title-row"><h2>Движение средств</h2><span class="muted small">₽</span></div>
+        <article class="panel chart-panel">
+          <div class="chart-summary"><strong>+48 750 ₽</strong><span class="positive small">+12,4% к прошлому месяцу</span></div>
+          <div class="chart-area">
+            <div class="chart-y-labels"><span>80k</span><span>60k</span><span>40k</span><span>20k</span><span>0</span></div>
+            <svg class="line-chart" viewBox="0 0 320 178" preserveAspectRatio="none" role="img" aria-label="График доходов и расходов">
+              <defs><linearGradient id="greenFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#55bd8b" stop-opacity=".22"/><stop offset="1" stop-color="#55bd8b" stop-opacity="0"/></linearGradient></defs>
+              <path class="gridline" d="M0 10H320 M0 49H320 M0 88H320 M0 127H320 M0 166H320"/>
+              <path class="area" d="M0 95 C25 90 30 88 50 72 S85 48 105 63 S140 81 160 60 S190 43 210 45 S245 35 265 29 S295 16 320 12 L320 166 L0 166Z"/>
+              <path class="income-line" d="M0 95 C25 90 30 88 50 72 S85 48 105 63 S140 81 160 60 S190 43 210 45 S245 35 265 29 S295 16 320 12"/>
+              <path class="expense-line" d="M0 133 C25 130 35 137 55 124 S85 110 105 124 S140 138 160 126 S190 119 210 122 S245 111 265 116 S295 100 320 105"/>
+            </svg>
+          </div>
+          <div class="chart-x-labels"><span>1 дек.</span><span>8 дек.</span><span>15 дек.</span><span>22 дек.</span><span>31 дек.</span></div>
+          <div class="chart-legend"><span><i class="legend-dot green"></i> Доходы</span><span><i class="legend-dot red"></i> Расходы</span></div>
+        </article>
+      </section>
+      <section class="section-block">
+        <div class="section-title-row"><h2>Структура расходов</h2><button class="text-button" data-page="transactions">Операции</button></div>
+        <article class="panel breakdown-panel" id="analyticsBreakdown"></article>
+      </section>
+      <section class="section-block">
+        <h2>Сравнение с прошлым месяцем</h2>
+        <article class="panel comparison-panel"><div class="compare-row"><span>Ноябрь</span><div class="compare-track"><i style="width:72%"></i></div><b>28 400 ₽</b></div><div class="compare-row"><span>Декабрь</span><div class="compare-track"><i class="current" style="width:66%"></i></div><b>26 250 ₽</b></div><p class="positive small"><i data-lucide="trending-down"></i> Расходы снизились на 7,6%</p></article>
+      </section>
+    </section>
+
+    <section class="page" id="page-transactions">
+      <div class="page-heading"><div><p class="eyebrow">ИСТОРИЯ ДВИЖЕНИЯ ДЕНЕГ</p><h1>Операции</h1></div><button class="icon-button subtle" id="filterToggle" title="Фильтры"><i data-lucide="sliders-horizontal"></i></button></div>
+      <label class="search-field"><i data-lucide="search"></i><input id="transactionSearch" type="search" placeholder="Поиск по операциям..."><button id="clearSearch" class="clear-search" aria-label="Очистить"><i data-lucide="x"></i></button></label>
+      <div class="filter-chips" id="transactionFilters"><button class="selected" data-filter="all">Все</button><button data-filter="expense">Расходы</button><button data-filter="income">Доходы</button></div>
+      <div class="filter-extra hidden" id="extraFilters"><select id="categoryFilter"><option value="all">Все категории</option></select><button class="text-button" id="resetFilters">Сбросить</button></div>
+      <div id="allTransactions" class="transaction-groups"></div>
+      <button class="primary-button wide" id="transactionsAdd"><i data-lucide="plus"></i> Новая операция</button>
+    </section>
+
+    <section class="page" id="page-budget">
+      <div class="page-heading"><div><p class="eyebrow">КОНТРОЛЬ РАСХОДОВ</p><h1>Бюджет</h1></div><button class="icon-button subtle" id="editBudget" title="Изменить бюджет"><i data-lucide="pencil"></i></button></div>
+      <article class="panel budget-total">
+        <span class="metric-label">Месячный лимит</span><strong class="budget-amount" id="budgetLimit">40 000 ₽</strong>
+        <div class="progress-track"><i id="budgetProgress" style="width:65.6%"></i></div>
+        <div class="budget-foot"><span>Потрачено <b id="budgetSpent">26 250 ₽</b></span><span>Осталось <b class="positive" id="budgetLeft">13 750 ₽</b></span></div>
+        <div class="budget-percent" id="budgetPercent">65,6% бюджета использовано</div>
+      </article>
+      <section class="section-block">
+        <div class="section-title-row"><h2>Лимиты по категориям</h2><button class="text-button" id="addCategoryLimit"><i data-lucide="plus"></i> Добавить</button></div>
+        <div class="budget-category-list" id="budgetCategories"></div>
+      </section>
+      <section class="section-block">
+        <h2>Подсказка</h2>
+        <article class="panel tip-card"><span class="tip-icon"><i data-lucide="lightbulb"></i></span><div><strong>Следите за балансом</strong><p>Задайте лимиты для важных категорий, чтобы контролировать расходы в течение месяца.</p></div></article>
+      </section>
+    </section>
+
+    <section class="page" id="page-settings">
+      <div class="page-heading"><div><p class="eyebrow">ПЕРСОНАЛИЗАЦИЯ</p><h1>Настройки</h1></div></div>
+      <section class="section-block settings-section"><h2>Основные</h2><article class="panel settings-list">
+        <button class="setting-row" id="currencySetting"><span class="setting-icon"><i data-lucide="coins"></i></span><span><b>Валюта</b><small>Основная валюта приложения</small></span><strong>RUB ₽</strong><i data-lucide="chevron-right"></i></button>
+        <button class="setting-row" id="themeSetting"><span class="setting-icon"><i data-lucide="moon"></i></span><span><b>Тема оформления</b><small>Внешний вид приложения</small></span><strong>Тёмная</strong><i data-lucide="chevron-right"></i></button>
+        <label class="setting-row"><span class="setting-icon"><i data-lucide="bell"></i></span><span><b>Уведомления</b><small>Напоминания о бюджете</small></span><input type="checkbox" class="switch" checked id="notificationsSetting"></label>
+      </article></section>
+      <section class="section-block settings-section"><h2>Данные</h2><article class="panel settings-list">
+        <button class="setting-row" id="exportData"><span class="setting-icon"><i data-lucide="download"></i></span><span><b>Экспорт данных</b><small>Сохранить операции в CSV</small></span><i data-lucide="chevron-right"></i></button>
+        <button class="setting-row" id="importData"><span class="setting-icon"><i data-lucide="upload"></i></span><span><b>Импорт данных</b><small>Загрузить CSV-файл</small></span><i data-lucide="chevron-right"></i></button>
+        <input type="file" id="importFile" accept=".csv,text/csv" hidden>
+      </article></section>
+      <section class="section-block settings-section"><h2>Резервная копия</h2><article class="panel settings-list">
+        <button class="setting-row" id="backupData"><span class="setting-icon"><i data-lucide="archive"></i></span><span><b>Создать копию</b><small>Сохранить базу в файл .db</small></span><i data-lucide="chevron-right"></i></button>
+        <button class="setting-row" id="restoreData"><span class="setting-icon"><i data-lucide="rotate-ccw"></i></span><span><b>Восстановить из копии</b><small>Замена текущей базы (со страховочной копией)</small></span><i data-lucide="chevron-right"></i></button>
+      </article></section>
+      <section class="section-block settings-section"><h2>Категории</h2><article class="panel settings-list"><button class="setting-row" id="manageCategories"><span class="setting-icon"><i data-lucide="tags"></i></span><span><b>Управление категориями</b><small>Добавить или изменить категории</small></span><i data-lucide="chevron-right"></i></button></article></section>
+      <section class="section-block settings-section"><h2>О программе</h2><article class="panel about-card"><span class="brand-mark"><i data-lucide="chart-no-axes-column-increasing"></i></span><div><b>Moneta</b><small id="appVersion">Версия 1.0.0</small></div><span class="muted small">Локальный режим</span></article></section>
+    </section>
+
+    <nav class="bottom-nav" aria-label="Основная навигация">
+      <button class="nav-item" data-page="analytics"><i data-lucide="chart-no-axes-combined"></i><span>Аналитика</span></button>
+      <button class="nav-item" data-page="transactions"><i data-lucide="receipt-text"></i><span>Операции</span></button>
+      <button class="nav-add" id="navAdd" aria-label="Добавить операцию"><i data-lucide="plus"></i></button>
+      <button class="nav-item" data-page="budget"><i data-lucide="wallet"></i><span>Бюджет</span></button>
+      <button class="nav-item active" data-page="home"><i data-lucide="house"></i><span>Главная</span></button>
+    </nav>
+  </main>
+
+  <div class="modal-backdrop hidden" id="modalBackdrop">
+    <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-header"><h2 id="modalTitle">Новая операция</h2><button class="icon-button" id="closeModal" aria-label="Закрыть"><i data-lucide="x"></i></button></div>
+      <form id="transactionForm">
+        <div class="segmented type-switch"><button type="button" class="selected" data-type="expense">Расход</button><button type="button" data-type="income">Доход</button></div>
+        <label class="field-label" for="amountInput">Сумма</label><div class="amount-input-wrap"><input id="amountInput" type="number" min="0.01" step="0.01" placeholder="0" required><span>₽</span></div>
+        <label class="field-label">Категория</label><div class="category-picker" id="categoryPicker"></div>
+        <div class="form-two"><label><span class="field-label">Дата</span><input id="dateInput" type="date" required></label><label><span class="field-label">Комментарий</span><input id="noteInput" type="text" placeholder="Необязательно"></label></div>
+        <button class="primary-button wide submit-button" type="submit" id="submitTransaction">Добавить операцию</button>
+      </form>
+    </section>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

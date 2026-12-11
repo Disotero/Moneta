@@ -1,0 +1,295 @@
+//! Смоук-драйвер: имитирует вызовы Tauri-команд один-к-одному, прогоняя
+//! ключевые пользовательские сценарии на реальной файловой базе.
+//!
+//! Запуск: cargo run -p moneta-core --example smoke
+
+use moneta_core::analytics::{self, Grouping};
+use moneta_core::budget;
+use moneta_core::categories::{self, CategoryInput};
+use moneta_core::csv_io;
+use moneta_core::migrations::open_and_migrate;
+use moneta_core::settings::{self, AppSettings};
+use moneta_core::transactions::{self, TransactionFilter, TransactionInput};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let db_path = dir.path().join("smoke.db");
+    let conn = open_and_migrate(&db_path)?;
+
+    let steps = [
+        "первый запуск (схема и категории)",
+        "добавление дохода",
+        "добавление расходов",
+        "редактирование операции",
+        "фильтры и поиск",
+        "аналитика месяца",
+        "бюджет и лимиты",
+        "настройки",
+        "экспорт CSV",
+        "импорт CSV (проверка и применение)",
+        "резервная копия и восстановление",
+        "удаление операции",
+        "удаление категории с переносом",
+        "перезапуск (повторное открытие базы)",
+    ];
+    let mut step_no = 0;
+    let mut passed = 0;
+    macro_rules! step {
+        () => {{
+            step_no += 1;
+            eprintln!(
+                "== [{}{}] {}",
+                step_no,
+                "",
+                steps[(step_no - 1) % steps.len()]
+            );
+        }};
+    }
+    let _ = steps.len();
+
+    // 1. Первый запуск
+    step!();
+    let cats = categories::list(&conn)?;
+    assert_eq!(cats.len(), 16, "должно быть 16 базовых категорий");
+    let salary = cats
+        .iter()
+        .find(|c| c.name == "Зарплата" && c.cat_type == "income")
+        .unwrap();
+    let food = cats
+        .iter()
+        .find(|c| c.name == "Продукты" && c.cat_type == "expense")
+        .unwrap();
+    let cafe = cats
+        .iter()
+        .find(|c| c.name == "Кафе" && c.cat_type == "expense")
+        .unwrap();
+    let transport = cats.iter().find(|c| c.name == "Транспорт").unwrap();
+    passed += 1;
+
+    // 2. Доход
+    step!();
+    let income = transactions::create(
+        &conn,
+        &TransactionInput {
+            tx_type: "income".into(),
+            category_id: salary.id,
+            amount_rubles: "75000".into(),
+            date: "2026-12-05".into(),
+            note: "аванс".into(),
+        },
+    )?;
+    assert_eq!(income.amount_minor, 7_500_000);
+    passed += 1;
+
+    // 3. Расходы
+    step!();
+    let e1 = transactions::create(
+        &conn,
+        &TransactionInput {
+            tx_type: "expense".into(),
+            category_id: food.id,
+            amount_rubles: "1250.50".into(),
+            date: "2026-12-10".into(),
+            note: "магазин".into(),
+        },
+    )?;
+    let e2 = transactions::create(
+        &conn,
+        &TransactionInput {
+            tx_type: "expense".into(),
+            category_id: cafe.id,
+            amount_rubles: "850".into(),
+            date: "2026-12-08".into(),
+            note: "обед".into(),
+        },
+    )?;
+    transactions::create(
+        &conn,
+        &TransactionInput {
+            tx_type: "expense".into(),
+            category_id: transport.id,
+            amount_rubles: "120,30".into(),
+            date: "2026-12-08".into(),
+            note: "".into(),
+        },
+    )?;
+    passed += 1;
+
+    // 4. Редактирование
+    step!();
+    let edited = transactions::update(
+        &conn,
+        e2.id,
+        &TransactionInput {
+            tx_type: "expense".into(),
+            category_id: food.id,
+            amount_rubles: "900".into(),
+            date: "2026-12-09".into(),
+            note: "обед изменён".into(),
+        },
+    )?;
+    assert_eq!(edited.amount_minor, 90_000);
+    assert_eq!(edited.category_name, "Продукты");
+    passed += 1;
+
+    // 5. Фильтры и поиск
+    step!();
+    let all = transactions::list(&conn, &TransactionFilter::default())?;
+    assert_eq!(all.len(), 4);
+    let only_income = transactions::list(
+        &conn,
+        &TransactionFilter {
+            tx_type: Some("income".into()),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(only_income.len(), 1);
+    let search = transactions::list(
+        &conn,
+        &TransactionFilter {
+            search: Some("обед".into()),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(search.len(), 1);
+    let period = transactions::list(
+        &conn,
+        &TransactionFilter {
+            date_from: Some("2026-12-09".into()),
+            date_to: Some("2026-12-31".into()),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(period.len(), 2);
+    passed += 1;
+
+    // 6. Аналитика
+    step!();
+    let totals = analytics::totals(&conn, "2026-12-01", "2026-12-31")?;
+    assert_eq!(totals.income_minor, 7_500_000);
+    assert_eq!(totals.expense_minor, 125_050 + 90_000 + 12_030);
+    let shares = analytics::category_shares(&conn, "2026-12-01", "2026-12-31", "expense")?;
+    assert_eq!(shares.len(), 2);
+    let daily = analytics::trend(&conn, "2026-12-01", "2026-12-31", Grouping::Day)?;
+    assert_eq!(daily.len(), 4); // 12-05, 12-08, 12-09, 12-10
+    let cmp = analytics::compare_with_previous(&conn, "2026-12-01", "2026-12-31")?;
+    assert_eq!(cmp.previous_expense_minor, 0);
+    assert!(cmp.expense_change_percent.is_none());
+    passed += 1;
+
+    // 7. Бюджет
+    step!();
+    let overview = budget::set_total_limit(&conn, "2026-12", "40000")?;
+    assert_eq!(overview.spent_minor, 227_080);
+    assert!((overview.used_percent_raw - 5.677).abs() < 0.01); // 2270.80 из 40000
+    budget::set_category_limit(&conn, "2026-12", food.id, "15000")?;
+    let limits = budget::category_budgets(&conn, "2026-12")?;
+    assert_eq!(limits.len(), 1);
+    assert_eq!(limits[0].spent_minor, 215_050);
+    passed += 1;
+
+    // 8. Настройки
+    step!();
+    let cfg = AppSettings {
+        budget_notifications: false,
+        ..Default::default()
+    };
+    settings::save(&conn, &cfg)?;
+    let loaded = settings::load(&conn)?;
+    assert!(!loaded.budget_notifications);
+    passed += 1;
+
+    // 9. Экспорт CSV
+    step!();
+    let csv_path = dir.path().join("export.csv");
+    let exported = csv_io::export_csv(&conn, &csv_path)?;
+    assert_eq!(exported, 4);
+    passed += 1;
+
+    // 10. Импорт CSV с ошибками и подтверждением
+    step!();
+    let bad_csv = dir.path().join("bad.csv");
+    std::fs::write(&bad_csv, "date;type;category;amount;note\n2026-11-01;expense;Питомцы;2000;корм\n2026-99-99;expense;Питомцы;1;плохая дата\n")?;
+    let preview = csv_io::preview_import(&conn, &bad_csv)?;
+    assert_eq!(preview.valid_rows.len(), 1);
+    assert_eq!(preview.errors.len(), 1);
+    assert_eq!(preview.new_categories.len(), 1);
+    let applied = csv_io::apply_import(&conn, &preview.valid_rows, &preview.new_categories)?;
+    assert_eq!(applied.imported, 1);
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))?;
+    assert_eq!(count, 5);
+    passed += 1;
+
+    // 11. Резервная копия и восстановление
+    step!();
+    let backup_path = dir.path().join("backup.db");
+    moneta_core::backup::backup_to(&conn, &backup_path)?;
+    // после копии добавляем операцию, которую восстановление должно убрать
+    transactions::create(
+        &conn,
+        &TransactionInput {
+            tx_type: "expense".into(),
+            category_id: food.id,
+            amount_rubles: "100".into(),
+            date: "2026-12-11".into(),
+            note: "временная".into(),
+        },
+    )?;
+    let report = moneta_core::backup::restore_from(&db_path, &backup_path)?;
+    assert!(report.pre_restore_backup.exists());
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))?;
+    assert_eq!(count, 5, "после восстановления должно быть 5 операций");
+    passed += 1;
+
+    // 12. Удаление операции
+    step!();
+    assert!(transactions::delete(&conn, e1.id)?);
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))?;
+    assert_eq!(count, 4);
+    passed += 1;
+
+    // 13. Удаление категории с переносом
+    step!();
+    // «Питомцы» уже создана импортом CSV, и на неё ссылается операция.
+    let cats_now = categories::list(&conn)?;
+    let pets_id = match cats_now.iter().find(|c| c.name == "Питомцы") {
+        Some(found) => found.id,
+        None => {
+            categories::create(
+                &conn,
+                &CategoryInput {
+                    name: "Питомцы".into(),
+                    cat_type: "expense".into(),
+                    icon: "paw-print".into(),
+                    color: "blue".into(),
+                },
+            )?
+            .id
+        }
+    };
+    let check = categories::delete_check(&conn, pets_id)?;
+    assert_eq!(check.usage_count, 1);
+    categories::delete_with_move(&conn, pets_id, Some(food.id))?;
+    let moved = transactions::list(
+        &conn,
+        &TransactionFilter {
+            search: Some("корм".into()),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(moved[0].category_name, "Продукты");
+    passed += 1;
+
+    // 14. Перезапуск: новое подключение, данные на месте
+    step!();
+    drop(conn);
+    let conn2 = open_and_migrate(&db_path)?;
+    let overview = budget::overview(&conn2, "2026-12")?;
+    assert_eq!(overview.total_limit_minor, 4_000_000);
+    let cats = categories::list(&conn2)?;
+    assert!(cats.iter().all(|c| c.name != "Питомцы"));
+    passed += 1;
+
+    println!("SMOKE OK: {}/{} шагов пройдено", passed, 14);
+    Ok(())
+}

@@ -434,7 +434,7 @@ function bindEvents(): void {
     const btn = (e.target as HTMLElement).closest('[data-period]');
     if (!btn) return;
     analyticsPeriod = (btn as HTMLElement).dataset.period as 'week' | 'month' | 'quarter' | 'year';
-    $('#analyticsPeriod button').forEach((x) => x.classList.toggle('selected', x === btn));
+    document.querySelectorAll('#analyticsPeriod button').forEach((x) => x.classList.toggle('selected', x === btn));
     void renderAnalytics(analyticsPeriod);
   });
 

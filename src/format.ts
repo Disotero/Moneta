@@ -125,7 +125,7 @@ export function previousAnalyticsRange(
       return [shiftIsoDays(currentFrom, -7), shiftIsoDays(currentTo, -7)];
     case 'month': {
       const [year, month] = currentTo.split('-').map(Number);
-      return [isoOf(new Date(year, month - 2, 1, 12)), shiftIsoMonths(currentTo, -1)];
+      return [isoOf(new Date(year!, month! - 2, 1, 12)), shiftIsoMonths(currentTo, -1)];
     }
     case 'quarter':
       return [monthBounds(shiftMonth(currentFrom.slice(0, 7), -3))[0], shiftIsoMonths(currentTo, -3)];

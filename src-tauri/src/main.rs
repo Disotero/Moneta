@@ -54,6 +54,18 @@ fn main() {
             let db_path = app.path().app_data_dir()?.join("moneta.db");
             let app_state =
                 AppState::open(db_path).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+            // Повторяющиеся операции: создаём записи за все наступившие даты
+            // до показа интерфейса, чтобы списки уже были актуальны.
+            {
+                let conn = app_state
+                    .db
+                    .lock()
+                    .map_err(|_| -> Box<dyn std::error::Error> {
+                        moneta_core::MonetaError::msg("База данных недоступна").into()
+                    })?;
+                let today = commands::today_utc();
+                moneta_core::recurring::materialize_due(&conn, &today)?;
+            }
             app.manage(app_state);
             Ok(())
         })
@@ -76,6 +88,23 @@ fn main() {
             commands::set_budget_total_limit,
             commands::category_budgets,
             commands::set_category_budget_limit,
+            commands::copy_budget_month,
+            commands::list_recurring,
+            commands::create_recurring,
+            commands::update_recurring,
+            commands::set_recurring_active,
+            commands::delete_recurring,
+            commands::apply_recurring_now,
+            commands::list_goals,
+            commands::create_goal,
+            commands::update_goal,
+            commands::delete_goal,
+            commands::deposit_goal,
+            commands::withdraw_goal,
+            commands::pin_status,
+            commands::pin_set,
+            commands::pin_verify,
+            commands::pin_remove,
             commands::get_settings,
             commands::save_settings,
             commands::export_csv,

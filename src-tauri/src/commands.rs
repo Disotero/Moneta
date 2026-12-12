@@ -8,6 +8,8 @@ use tauri::State;
 use moneta_core::categories::{self, CategoryInput};
 use moneta_core::csv_io::{self, ImportPreview, ImportResult};
 use moneta_core::error::{ErrorPayload, MonetaResult};
+use moneta_core::recurring::{self, RecurringInput};
+use moneta_core::goals::{self, GoalInput};
 use moneta_core::settings::AppSettings;
 use moneta_core::transactions::{TransactionFilter, TransactionInput};
 use moneta_core::{analytics, backup, budget, MonetaError};
@@ -15,15 +17,24 @@ use moneta_core::{analytics, backup, budget, MonetaError};
 use crate::state::AppState;
 
 /// Вызывает `f` с подключением к базе под мьютексом.
-fn with_db<T>(
-    state: &State<'_, AppState>,
-    f: impl FnOnce(&rusqlite::Connection) -> MonetaResult<T>,
-) -> Result<T, ErrorPayload> {
+fn with_db<T, F>(state: &State<'_, AppState>, f: F) -> Result<T, ErrorPayload>
+where
+    F: FnOnce(&rusqlite::Connection) -> MonetaResult<T>,
+{
     let guard = state
         .db
         .lock()
         .map_err(|_| MonetaError::msg("База данных недоступна (внутренняя ошибка блокировки)"))?;
     f(&guard).map_err(ErrorPayload::from)
+}
+
+/// Сегодняшняя дата UTC в YYYY-MM-DD (для повторяющихся операций).
+pub fn today_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    moneta_core::analytics::date_from_epoch((secs / 86_400) as i64)
 }
 
 // ---------- Операции ----------
@@ -213,6 +224,148 @@ pub fn set_category_budget_limit(
     })
 }
 
+// ---------- Повторяющиеся операции ----------
+
+#[tauri::command]
+pub fn list_recurring(
+    state: State<'_, AppState>,
+) -> Result<Vec<moneta_core::recurring::RecurringTransaction>, ErrorPayload> {
+    with_db(&state, recurring::list)
+}
+
+#[tauri::command]
+pub fn create_recurring(
+    state: State<'_, AppState>,
+    input: RecurringInput,
+) -> Result<moneta_core::recurring::RecurringTransaction, ErrorPayload> {
+    with_db(&state, |conn| recurring::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_recurring(
+    state: State<'_, AppState>,
+    id: i64,
+    input: RecurringInput,
+) -> Result<moneta_core::recurring::RecurringTransaction, ErrorPayload> {
+    with_db(&state, |conn| recurring::update(conn, id, &input))
+}
+
+/// Включает/приостанавливает правило. При включении пропущенные даты
+/// пропускаются — операции задним числом не создаются.
+#[tauri::command]
+pub fn set_recurring_active(
+    state: State<'_, AppState>,
+    id: i64,
+    active: bool,
+) -> Result<moneta_core::recurring::RecurringTransaction, ErrorPayload> {
+    let today = if active {
+        Some(today_utc())
+    } else {
+        None
+    };
+    with_db(&state, |conn| recurring::set_active(conn, id, active, today.as_deref()))
+}
+
+#[tauri::command]
+pub fn delete_recurring(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| recurring::delete(conn, id))
+}
+
+/// Создаёт операции за все наступившие даты активных правил.
+#[tauri::command]
+pub fn apply_recurring_now(state: State<'_, AppState>) -> Result<usize, ErrorPayload> {
+    let today = today_utc();
+    with_db(&state, |conn| recurring::materialize_due(conn, &today))
+}
+
+// ---------- Цели накоплений ----------
+
+#[tauri::command]
+pub fn list_goals(
+    state: State<'_, AppState>,
+) -> Result<Vec<moneta_core::goals::Goal>, ErrorPayload> {
+    with_db(&state, goals::list)
+}
+
+#[tauri::command]
+pub fn create_goal(
+    state: State<'_, AppState>,
+    input: GoalInput,
+) -> Result<moneta_core::goals::Goal, ErrorPayload> {
+    with_db(&state, |conn| goals::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_goal(
+    state: State<'_, AppState>,
+    id: i64,
+    input: GoalInput,
+) -> Result<moneta_core::goals::Goal, ErrorPayload> {
+    with_db(&state, |conn| goals::update(conn, id, &input))
+}
+
+#[tauri::command]
+pub fn delete_goal(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| goals::delete(conn, id))
+}
+
+#[tauri::command]
+pub fn deposit_goal(
+    state: State<'_, AppState>,
+    id: i64,
+    amount_rubles: String,
+) -> Result<moneta_core::goals::Goal, ErrorPayload> {
+    with_db(&state, |conn| goals::deposit(conn, id, &amount_rubles))
+}
+
+#[tauri::command]
+pub fn withdraw_goal(
+    state: State<'_, AppState>,
+    id: i64,
+    amount_rubles: String,
+) -> Result<moneta_core::goals::Goal, ErrorPayload> {
+    with_db(&state, |conn| goals::withdraw(conn, id, &amount_rubles))
+}
+
+// ---------- Бюджет: копирование на следующий месяц ----------
+
+#[tauri::command]
+pub fn copy_budget_month(
+    state: State<'_, AppState>,
+    from_month: String,
+    to_month: String,
+) -> Result<budget::BudgetCopyResult, ErrorPayload> {
+    with_db(&state, |conn| budget::copy_month(conn, &from_month, &to_month))
+}
+
+// ---------- PIN-код ----------
+
+#[tauri::command]
+pub fn pin_status(state: State<'_, AppState>) -> Result<bool, ErrorPayload> {
+    with_db(&state, moneta_core::security::has_pin)
+}
+
+#[tauri::command]
+pub fn pin_set(
+    state: State<'_, AppState>,
+    new_pin: String,
+    current: Option<String>,
+) -> Result<(), ErrorPayload> {
+    with_db(&state, |conn| {
+        moneta_core::security::set_pin(conn, &new_pin, current.as_deref())
+    })
+}
+
+#[tauri::command]
+pub fn pin_verify(state: State<'_, AppState>, pin: String) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::security::verify_pin(conn, &pin))
+}
+
+#[tauri::command]
+pub fn pin_remove(state: State<'_, AppState>, current: String) -> Result<(), ErrorPayload> {
+    with_db(&state, |conn| moneta_core::security::remove_pin(conn, &current))
+}
+
 // ---------- Настройки ----------
 
 #[tauri::command]
@@ -231,8 +384,20 @@ pub fn save_settings(
 // ---------- CSV ----------
 
 #[tauri::command]
-pub fn export_csv(state: State<'_, AppState>, path: String) -> Result<usize, ErrorPayload> {
-    with_db(&state, |conn| csv_io::export_csv(conn, std::path::Path::new(&path)))
+pub fn export_csv(
+    state: State<'_, AppState>,
+    path: String,
+    date_from: Option<String>,
+    date_to: Option<String>,
+) -> Result<usize, ErrorPayload> {
+    with_db(&state, |conn| {
+        csv_io::export_csv(
+            conn,
+            std::path::Path::new(&path),
+            date_from.as_deref(),
+            date_to.as_deref(),
+        )
+    })
 }
 
 #[tauri::command]
@@ -266,19 +431,20 @@ pub fn backup_database(state: State<'_, AppState>, path: String) -> Result<(), E
     })
 }
 
+/// Восстанавливает базу и перезапускает подключение: кеш страниц старого
+/// соединения не должен отдавать устаревшие данные после подмены содержимого.
 #[tauri::command]
 pub fn restore_database(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<String, ErrorPayload> {
-    // Backup API открывает собственные подключения, поэтому достаточно
-    // удерживать мьютекс, чтобы параллельные команды не трогали базу.
     let db_path = state.db_path.clone();
-    let _guard = state
+    let mut guard = state
         .db
         .lock()
         .map_err(|_| MonetaError::msg("База данных недоступна"))?;
     let report = backup::restore_from(&db_path, std::path::Path::new(&path))?;
+    *guard = moneta_core::migrations::open_and_migrate(&db_path)?;
     Ok(report.pre_restore_backup.to_string_lossy().into_owned())
 }
 

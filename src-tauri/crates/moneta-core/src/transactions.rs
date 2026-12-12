@@ -114,13 +114,14 @@ pub fn list(conn: &Connection, filter: &TransactionFilter) -> MonetaResult<Vec<T
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        push(
-            &mut values,
-            &mut sql,
-            "(c.name LIKE ? ESCAPE '\\' OR t.note LIKE ? ESCAPE '\\')",
-            Value::from(format_like(search)),
-        );
-        values.push(Value::from(format_like(search)));
+        // SQLite LIKE регистронезависим только для ASCII, поэтому для
+        // кириллицы сравниваем через lower() с обеих сторон — иначе поиск
+        // «прод» не находил категорию «Продукты».
+        let lowered = search.to_lowercase();
+        let pattern = Value::from(format_like(&lowered));
+        sql.push_str(" AND (lower(c.name) LIKE ? ESCAPE '\\' OR lower(t.note) LIKE ? ESCAPE '\\')");
+        values.push(pattern);
+        values.push(Value::from(format_like(&lowered)));
     }
     sql.push_str(" ORDER BY t.transaction_date DESC, t.id DESC");
 
@@ -386,6 +387,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(by_cat_name.len(), 1);
+    }
+
+    #[test]
+    fn search_ignores_cyrillic_case() {
+        let conn = open_in_memory().unwrap();
+        let food = first_category(&conn, "expense");
+        create(
+            &conn,
+            &TransactionInput {
+                tx_type: "expense".into(),
+                category_id: food,
+                amount_rubles: "100".into(),
+                date: "2026-12-01".into(),
+                note: "Обед в кафе".into(),
+            },
+        )
+        .unwrap();
+        // Регистронезависимый поиск по категории (кириллица).
+        let by_cat = list(
+            &conn,
+            &TransactionFilter {
+                search: Some("прод".into()), // категория «Продукты»
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_cat.len(), 1);
+        // По комментарию с другим регистром букв.
+        let by_note = list(
+            &conn,
+            &TransactionFilter {
+                search: Some("обед в кафе".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_note.len(), 1);
     }
 
     #[test]

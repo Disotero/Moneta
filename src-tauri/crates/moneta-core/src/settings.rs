@@ -51,9 +51,12 @@ pub fn load(conn: &Connection) -> MonetaResult<AppSettings> {
         let (key, value) = row?;
         match key.as_str() {
             "currency" => {
-                symbol_for(&value)?; // неизвестная валюта в БД — ошибка, не молчим
-                settings.currency = value;
-                settings.currency_symbol = symbol_for(&settings.currency)?.to_string();
+                // Повреждённое значение в БД не должно блокировать запуск
+                // приложения: откатываемся к валюте по умолчанию.
+                if symbol_for(&value).is_ok() {
+                    settings.currency = value.clone();
+                    settings.currency_symbol = symbol_for(&value)?.to_string();
+                }
             }
             "theme" if value == "dark" || value == "light" => settings.theme = value,
             "budget_notifications" => settings.budget_notifications = value == "true",
@@ -128,5 +131,19 @@ mod tests {
         let mut s = load(&conn).unwrap();
         s.theme = "neon".into();
         assert!(save(&conn, &s).is_err());
+    }
+
+    #[test]
+    fn corrupted_currency_does_not_break_load() {
+        // Испорченное значение в базе откатывается к RUB, а не ломает запуск.
+        let conn = open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('currency', 'USD')",
+            [],
+        )
+        .unwrap();
+        let settings = load(&conn).unwrap();
+        assert_eq!(settings.currency, "RUB");
+        assert_eq!(settings.currency_symbol, "₽");
     }
 }

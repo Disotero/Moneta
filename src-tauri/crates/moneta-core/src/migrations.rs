@@ -7,6 +7,8 @@
 use std::path::Path;
 
 use rusqlite::Connection;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::ValueRef;
 
 use crate::error::{MonetaError, MonetaResult};
 
@@ -21,6 +23,7 @@ pub fn open_and_migrate(path: &Path) -> MonetaResult<Connection> {
     }
     let conn = Connection::open(path)?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+    register_unicode_functions(&conn)?;
     migrate(&conn)?;
     Ok(conn)
 }
@@ -29,8 +32,38 @@ pub fn open_and_migrate(path: &Path) -> MonetaResult<Connection> {
 pub fn open_in_memory() -> MonetaResult<Connection> {
     let conn = Connection::open_in_memory()?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    register_unicode_functions(&conn)?;
     migrate(&conn)?;
     Ok(conn)
+}
+
+/// Переопределяет SQL-функцию lower() на Rust-реализацию с Unicode.
+/// Встроенный SQLite lower() опускает регистр только для ASCII, поэтому
+/// поиск «прод» по категории «Продукты» без этого не работает.
+fn register_unicode_functions(conn: &Connection) -> MonetaResult<()> {
+    conn.create_scalar_function(
+        "lower",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            match ctx.get_raw(0) {
+                ValueRef::Text(text) => Ok(Some(String::from_utf8_lossy(text).to_lowercase())),
+                _ => Ok(None),
+            }
+        },
+    )?;
+    conn.create_scalar_function(
+        "upper",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            match ctx.get_raw(0) {
+                ValueRef::Text(text) => Ok(Some(String::from_utf8_lossy(text).to_uppercase())),
+                _ => Ok(None),
+            }
+        },
+    )?;
+    Ok(())
 }
 
 fn migrate(conn: &Connection) -> MonetaResult<()> {

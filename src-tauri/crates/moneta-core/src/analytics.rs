@@ -52,6 +52,9 @@ pub struct PeriodComparison {
     pub current_income_minor: i64,
     pub previous_income_minor: i64,
     pub income_change_percent: Option<f64>,
+    /// Границы предыдущего периода (для подписей в интерфейсе).
+    pub previous_date_from: String,
+    pub previous_date_to: String,
 }
 
 /// Способ группировки динамики.
@@ -149,7 +152,7 @@ pub fn trend(
     validation::validate_date(from)?;
     validation::validate_date(to)?;
 
-    let (expr, bucket_is_month) = match grouping {
+    let (expr, _bucket_is_month) = match grouping {
         Grouping::Day => ("t.transaction_date", false),
         // ISO-неделя: strftime('%G-W%V') даёт год недели и номер недели.
         Grouping::Week => ("strftime('%G-W%V', t.transaction_date)", false),
@@ -175,7 +178,6 @@ pub fn trend(
     for row in rows {
         items.push(row?);
     }
-    let _ = bucket_is_month;
     Ok(items)
 }
 
@@ -188,9 +190,9 @@ pub fn compare_with_previous(
 ) -> MonetaResult<PeriodComparison> {
     validation::validate_date(from)?;
     validation::validate_date(to)?;
-    let prev = previous_period(from, to)?;
+    let (prev_from, prev_to) = previous_period(from, to)?;
     let current = totals(conn, from, to)?;
-    let previous = totals(conn, &prev.0, &prev.1)?;
+    let previous = totals(conn, &prev_from, &prev_to)?;
 
     Ok(PeriodComparison {
         current_expense_minor: current.expense_minor,
@@ -199,6 +201,8 @@ pub fn compare_with_previous(
         current_income_minor: current.income_minor,
         previous_income_minor: previous.income_minor,
         income_change_percent: change_percent(previous.income_minor, current.income_minor),
+        previous_date_from: prev_from,
+        previous_date_to: prev_to,
     })
 }
 
@@ -373,6 +377,9 @@ mod tests {
         assert_eq!(cmp.current_expense_minor, 180_000);
         let change = cmp.expense_change_percent.unwrap();
         assert!((change - 157.142857).abs() < 0.01);
+        // Границы предыдущего периода приходят в ответе для подписей UI.
+        assert_eq!(cmp.previous_date_from, "2026-11-01");
+        assert_eq!(cmp.previous_date_to, "2026-11-30");
 
         // Период без операций корректен.
         let empty = totals(&conn, "2025-01-01", "2025-01-31").unwrap();

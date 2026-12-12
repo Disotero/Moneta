@@ -62,6 +62,10 @@ export function currentMonth(): string {
   return todayIso().slice(0, 7);
 }
 
+/** Границы «за всё время» для сводки на главной. */
+export const ALL_TIME_FROM = '1900-01-01';
+export const ALL_TIME_TO = '9999-12-31';
+
 /** Границы месяца YYYY-MM → [YYYY-MM-01, YYYY-MM-последний]. */
 export function monthBounds(month: string): [string, string] {
   const parts = month.split('-').map(Number);
@@ -78,21 +82,30 @@ export function shiftMonth(month: string, delta: number): string {
   return `${y}-${mm}`;
 }
 
-/** Период кнопки аналитики → границы [from, to]. */
-export function analyticsRange(period: 'week' | 'month' | 'quarter' | 'year'): [string, string] {
-  const now = new Date();
-  const today = todayIso();
-  const y = now.getFullYear();
-  const m = now.getMonth();
+/**
+ * Период кнопки аналитики → границы [from, to].
+ *
+ * `month` — выбранный в календаре месяц-опора: для месяца это сам месяц,
+ * для квартала/года — квартал/год, в который он входит. Для недели берётся
+ * текущая неделя, если выбран текущий месяц, иначе последняя неделя месяца.
+ */
+export function analyticsRange(
+  period: 'week' | 'month' | 'quarter' | 'year',
+  month: string = currentMonth(),
+): [string, string] {
+  const [yearPart, monthPart] = month.split('-');
+  const y = Number(yearPart);
+  const m = Number(monthPart ?? 1) - 1;
   switch (period) {
     case 'week': {
-      const weekday = (now.getDay() + 6) % 7; // понедельник = 0
-      const from = new Date(y, m, now.getDate() - weekday);
-      const to = new Date(y, m, now.getDate() - weekday + 6);
+      const anchor = month === currentMonth() ? new Date() : new Date(y, m + 1, 0);
+      const weekday = (anchor.getDay() + 6) % 7; // понедельник = 0
+      const from = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - weekday);
+      const to = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - weekday + 6);
       return [isoOf(from), isoOf(to)];
     }
     case 'month':
-      return monthBounds(currentMonth());
+      return monthBounds(month);
     case 'quarter': {
       const qStart = Math.floor(m / 3) * 3;
       const from = new Date(y, qStart, 1);
@@ -101,8 +114,6 @@ export function analyticsRange(period: 'week' | 'month' | 'quarter' | 'year'): [
     }
     case 'year':
       return [`${y}-01-01`, `${y}-12-31`];
-    default:
-      return [today, today];
   }
 }
 

@@ -6,8 +6,8 @@
  */
 
 import type { CategoryShare, PeriodTotals, Transaction, TrendPoint } from './services/api';
-import { formatDate, money, monthTitle, percent, shortBucketLabel, signedMoney, todayIso } from './format';
-import { budgetFor, categoryBudgetsFor, monthTotals, sharesFor, store, totalsFor, trendFor, visibleCategories } from './store';
+import { ALL_TIME_FROM, ALL_TIME_TO, formatDate, money, percent, shortBucketLabel, signedMoney, todayIso } from './format';
+import { allTimeTotals, budgetFor, categoryBudgetsFor, sharesFor, store, totalsFor, trendFor, visibleCategories } from './store';
 import { $, $$, emptyState, escapeHtml, renderIcons } from './ui';
 
 const COLOR_VARS = ['green', 'blue', 'purple', 'orange', 'red'] as const;
@@ -23,15 +23,15 @@ export function transactionMarkup(t: Transaction): string {
   </article>`;
 }
 
-/** Сводка на главной (баланс, доходы, расходы) + подсказки месяца. */
+/** Сводка на главной: все доходы и расходы за всё время. */
 export async function renderHome(): Promise<void> {
-  const totals = await monthTotals();
+  const totals = await allTimeTotals();
   $('#totalBalance').textContent = money(totals.net_rubles);
   $('#homeIncome').textContent = money(totals.income_rubles);
   $('#homeExpense').textContent = money(totals.expense_rubles);
 
-  // Пончик и легенда
-  const shares = await sharesFor(`${store.month}-01`, monthLastDay());
+  // Пончик и легенда за всё время
+  const shares = await sharesFor(ALL_TIME_FROM, ALL_TIME_TO);
   const donut = $('#homeDonut') as HTMLElement;
   const total = shares.reduce((s, x) => s + x.amount_rubles, 0);
   $('#homeDonut .donut-center strong').textContent = money(total);
@@ -43,19 +43,12 @@ export async function renderHome(): Promise<void> {
     : `<div class="legend-row"><span class="legend-dot green"></span><span>Нет расходов</span><b></b></div>`;
   donut.style.background = donutGradient(shares);
 
-  // Последние операции
-  const recent = store.transactions
-    .filter((t) => t.date.startsWith(store.month))
-    .slice(0, 3);
+  // Последние операции за всё время
+  const recent = store.transactions.slice(0, 3);
   $('#recentTransactions').innerHTML = recent.length
     ? recent.map(transactionMarkup).join('')
-    : emptyState('receipt', 'В этом месяце операций нет');
+    : emptyState('receipt', 'Операций пока нет');
   renderIcons();
-}
-
-function monthLastDay(): string {
-  const parts = store.month.split('-').map(Number);
-  return `${store.month}-${String(new Date(parts[0]!, parts[1]!, 0).getDate()).padStart(2, '0')}`;
 }
 
 /** conic-gradient пончика по долям категорий (цвета категорий из БД). */
@@ -75,9 +68,12 @@ function donutGradient(shares: CategoryShare[]): string {
 }
 
 /** Аналитика: карточки, график, структура, сравнение. */
-export async function renderAnalytics(period: 'week' | 'month' | 'quarter' | 'year'): Promise<void> {
+export async function renderAnalytics(
+  period: 'week' | 'month' | 'quarter' | 'year',
+  month: string,
+): Promise<void> {
   const { analyticsRange } = await import('./format');
-  const [from, to] = analyticsRange(period);
+  const [from, to] = analyticsRange(period, month);
   const totals = await totalsFor(from, to);
   $('#analyticsIncome').textContent = money(totals.income_rubles);
   $('#analyticsExpense').textContent = money(totals.expense_rubles);
@@ -108,7 +104,7 @@ export async function renderAnalytics(period: 'week' | 'month' | 'quarter' | 'ye
   if (comparePanel) {
     const max = Math.max(cmp.current_expense_minor, cmp.previous_expense_minor, 1);
     const prevLabel = monthLabelShort(previousMonthOf(from));
-    const currLabel = monthLabelShort(store.month);
+    const currLabel = monthLabelShort(month);
       comparePanel.innerHTML = `
       <div class="compare-row"><span>${escapeHtml(prevLabel)}</span><div class="compare-track"><i style="width:${(cmp.previous_expense_minor / max) * 100}%"></i></div><b>${money(cmp.previous_expense_minor / 100)}</b></div>
       <div class="compare-row"><span>${escapeHtml(currLabel)}</span><div class="compare-track"><i class="current" style="width:${(cmp.current_expense_minor / max) * 100}%"></i></div><b>${money(cmp.current_expense_minor / 100)}</b></div>
@@ -273,12 +269,6 @@ export async function renderBudget(): Promise<void> {
         .join('')
     : emptyState('wallet', 'Лимиты категорий не заданы');
   renderIcons();
-}
-
-/** Заголовок периода на главной. */
-export function renderHomePeriod(): void {
-  const span = document.querySelector('#homePeriod span');
-  if (span) span.textContent = monthTitle(store.month);
 }
 
 /** Заполнение категорий в модальном окне операции. */

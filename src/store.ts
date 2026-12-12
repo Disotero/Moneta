@@ -18,7 +18,7 @@ import {
   type Transaction,
   type TrendPoint,
 } from './services/api';
-import { analyticsRange, currentMonth, monthBounds } from './format';
+import { ALL_TIME_FROM, ALL_TIME_TO, analyticsRange, currentMonth } from './format';
 
 export interface Store {
   transactions: Transaction[];
@@ -139,15 +139,17 @@ export async function categoryBudgetsFor(month: string): Promise<CategoryBudget[
   return value;
 }
 
-/** Итоги выбранного месяца (для главной и бюджета). */
-export function monthTotals(): Promise<PeriodTotals> {
-  const [from, to] = monthBounds(store.month);
-  return totalsFor(from, to);
+/** Итоги за всё время — для сводки на главной. */
+export function allTimeTotals(): Promise<PeriodTotals> {
+  return totalsFor(ALL_TIME_FROM, ALL_TIME_TO);
 }
 
 /** Итоги текущего периода аналитики. */
-export function analyticsTotalsFor(period: 'week' | 'month' | 'quarter' | 'year'): Promise<PeriodTotals> {
-  const [from, to] = analyticsRange(period);
+export function analyticsTotalsFor(
+  period: 'week' | 'month' | 'quarter' | 'year',
+  month: string = currentMonth(),
+): Promise<PeriodTotals> {
+  const [from, to] = analyticsRange(period, month);
   return totalsFor(from, to);
 }
 

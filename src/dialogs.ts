@@ -345,7 +345,10 @@ export function monthPickerDialog(current: string, onPick: (month: string) => vo
          <b id="monthPickerLabel" class="month-picker-label"></b>
          <button class="secondary-button month-arrow" data-next aria-label="Следующий месяц"><i data-lucide="chevron-right"></i></button>
        </div>
-       <button class="primary-button wide" id="monthToday">Текущий месяц</button>
+       <div class="dialog-buttons">
+         <button class="secondary-button" id="monthToday">Текущий месяц</button>
+         <button class="primary-button" id="monthApply">Выбрать</button>
+       </div>
      </div>`,
   );
   const el = document.body.lastElementChild as HTMLElement;
@@ -364,19 +367,20 @@ export function monthPickerDialog(current: string, onPick: (month: string) => vo
     month = `${Math.floor(total / 12)}-${String(((total % 12) + 12) % 12 + 1).padStart(2, '0')}`;
     redraw();
   };
+  const choose = () => {
+    handle.close();
+    onPick(month);
+  };
   el.querySelector('[data-prev]')?.addEventListener('click', () => shift(-1));
   el.querySelector('[data-next]')?.addEventListener('click', () => shift(1));
   el.querySelector('#monthToday')?.addEventListener('click', () => {
     const now = new Date();
     month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    handle.close();
-    onPick(month);
+    choose();
   });
-  // выбор при закрытии по крестику не происходит; клик по метке = выбрать
-  label.addEventListener('click', () => {
-    handle.close();
-    onPick(month);
-  });
+  el.querySelector('#monthApply')?.addEventListener('click', choose);
+  // Клик по самой метке месяца тоже подтверждает выбор.
+  label.addEventListener('click', choose);
 }
 
 /** Диалог-отчёт импорта CSV с подтверждением. */

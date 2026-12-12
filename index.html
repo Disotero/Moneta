@@ -26,12 +26,11 @@
     <section class="page active" id="page-home">
       <div class="page-heading">
         <div><p class="eyebrow">ЛИЧНЫЕ ФИНАНСЫ</p><h1>Главная</h1></div>
-        <button class="period-button" id="homePeriod"><span>Декабрь 2026</span><i data-lucide="chevron-down"></i></button>
       </div>
       <article class="balance-card">
         <div class="balance-card-top"><span>Общий баланс</span><span class="balance-trend"><i data-lucide="trending-up"></i></span></div>
         <div class="balance-amount" id="totalBalance">48 750 ₽</div>
-        <div class="balance-caption">Текущий остаток</div>
+        <div class="balance-caption">Остаток за всё время</div>
         <div class="balance-divider"></div>
         <div class="income-expense">
           <div><span class="metric-label"><i data-lucide="arrow-down-left"></i> Доходы</span><strong class="positive" id="homeIncome">75 000 ₽</strong></div>
@@ -60,7 +59,7 @@
     </section>
 
     <section class="page" id="page-analytics">
-      <div class="page-heading"><div><p class="eyebrow">ОБЗОР ФИНАНСОВ</p><h1>Аналитика</h1></div><button class="icon-button subtle" id="analyticsMonth" title="Месяц аналитики"><i data-lucide="calendar-days"></i></button></div>
+      <div class="page-heading"><div><p class="eyebrow">ОБЗОР ФИНАНСОВ</p><h1>Аналитика</h1></div><button class="period-button" id="analyticsMonth" title="Выбрать месяц аналитики"><span>Декабрь 2026</span><i data-lucide="calendar-days"></i></button></div>
       <div class="segmented" id="analyticsPeriod">
         <button data-period="week">Неделя</button><button class="selected" data-period="month">Месяц</button><button data-period="quarter">3 мес.</button><button data-period="year">Год</button>
       </div>
@@ -106,7 +105,7 @@
     </section>
 
     <section class="page" id="page-budget">
-      <div class="page-heading"><div><p class="eyebrow">КОНТРОЛЬ РАСХОДОВ</p><h1>Бюджет</h1></div><button class="icon-button subtle" id="editBudget" title="Изменить бюджет"><i data-lucide="pencil"></i></button></div>
+      <div class="page-heading"><div><p class="eyebrow">КОНТРОЛЬ РАСХОДОВ</p><h1>Бюджет</h1></div><div class="heading-actions"><button class="period-button" id="budgetMonth" title="Выбрать месяц бюджета"><span>Декабрь 2026</span><i data-lucide="calendar-days"></i></button><button class="icon-button subtle" id="editBudget" title="Изменить бюджет"><i data-lucide="pencil"></i></button></div></div>
       <article class="panel budget-total">
         <span class="metric-label">Месячный лимит</span><strong class="budget-amount" id="budgetLimit">40 000 ₽</strong>
         <div class="progress-track"><i id="budgetProgress" style="width:65.6%"></i></div>
@@ -140,7 +139,7 @@
         <button class="setting-row" id="restoreData"><span class="setting-icon"><i data-lucide="rotate-ccw"></i></span><span><b>Восстановить из копии</b><small>Замена текущей базы (со страховочной копией)</small></span><i data-lucide="chevron-right"></i></button>
       </article></section>
       <section class="section-block settings-section"><h2>Категории</h2><article class="panel settings-list"><button class="setting-row" id="manageCategories"><span class="setting-icon"><i data-lucide="tags"></i></span><span><b>Управление категориями</b><small>Добавить или изменить категории</small></span><i data-lucide="chevron-right"></i></button></article></section>
-      <section class="section-block settings-section"><h2>О программе</h2><article class="panel about-card"><span class="brand-mark"><i data-lucide="chart-no-axes-column-increasing"></i></span><div><b>Moneta</b><small id="appVersion">Версия 1.0.0</small></div><span class="muted small">Локальный режим</span></article></section>
+      <section class="section-block settings-section"><h2>О программе</h2><article class="panel about-card"><span class="brand-mark"><i data-lucide="chart-no-axes-column-increasing"></i></span><div><b>Moneta</b><small id="appVersion">Версия 1.1.0</small></div><span class="muted small">Локальный режим</span></article></section>
     </section>
 
     <nav class="bottom-nav" aria-label="Основная навигация">

@@ -9,8 +9,8 @@
 Готовые установщики для Windows — на странице
 [GitHub Releases](https://github.com/Disotero/Moneta/releases/latest):
 
-- `Moneta_1.0.0_x64-setup.exe` — установщик NSIS (рекомендуется);
-- `Moneta_1.0.0_x64_en-US.msi` — MSI-пакет для установки в организациях.
+- `Moneta_1.1.0_x64-setup.exe` — установщик NSIS (рекомендуется);
+- `Moneta_1.1.0_x64_en-US.msi` — MSI-пакет для установки в организациях.
 
 ## Стек
 
@@ -85,8 +85,8 @@ npm run dev
 npm run tauri build
 ```
 
-Результат: `src-tauri/target/release/bundle/nsis/Moneta_1.0.0_x64-setup.exe`
-(основной) и `.../msi/Moneta_1.0.0_x64_en-US.msi`. Оба установщика
+Результат: `src-tauri/target/release/bundle/nsis/Moneta_1.1.0_x64-setup.exe`
+(основной) и `.../msi/Moneta_1.1.0_x64_en-US.msi`. Оба установщика
 автономны, WebView2 подтягивается bootstrapper'ом при необходимости.
 Release-профиль включает LTO и strip — бинарник компактный.
 
@@ -141,7 +141,7 @@ Release-профиль включает LTO и strip — бинарник ком
 - `cargo fmt -p moneta-core --check` — OK.
 - `tsc --noEmit` — 0 ошибок; `vite build` — успешно.
 - `npm run tauri build` — успешно; собраны NSIS- и MSI-установщики
-  (`Moneta_1.0.0_x64-setup.exe`, `Moneta_1.0.0_x64_en-US.msi`).
+  (`Moneta_1.1.0_x64-setup.exe`, `Moneta_1.1.0_x64_en-US.msi`).
 - E2E интерфейса в браузере (мок-backend): добавление/редактирование/
   удаление операций, фильтры, поиск, лимиты бюджета, создание и удаление
   категорий, смена месяца, адаптивность 375px/540px/1024px — пройдено,

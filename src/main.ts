@@ -10,7 +10,7 @@ import { core } from '@tauri-apps/api';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save, ask } from '@tauri-apps/plugin-dialog';
 import { api, configureInvoke, type Transaction, type TransactionInput } from './services/api';
-import { currentMonth, money, todayIso } from './format';
+import { currentMonth, money, monthTitle, todayIso } from './format';
 import {
   bootstrapStore,
   budgetFor,
@@ -26,7 +26,6 @@ import {
   renderCategoryFilterOptions,
   renderCategoryPicker,
   renderHome,
-  renderHomePeriod,
   renderTransactions,
 } from './render';
 import {
@@ -71,6 +70,22 @@ let selectedType: 'expense' | 'income' = 'expense';
 let selectedCategoryId: number | null = null;
 let editingTransactionId: number | null = null;
 let analyticsPeriod: 'week' | 'month' | 'quarter' | 'year' = 'month';
+let analyticsMonth = currentMonth();
+
+/** Показывает выбранные месяцы на кнопках аналитики и бюджета. */
+function syncMonthLabels(): void {
+  const analyticsSpan = document.querySelector('#analyticsMonth span');
+  if (analyticsSpan) analyticsSpan.textContent = monthTitle(analyticsMonth);
+  const budgetSpan = document.querySelector('#budgetMonth span');
+  if (budgetSpan) budgetSpan.textContent = monthTitle(store.month);
+}
+
+/** Приводит подсветку «Расход/Доход» в форме к текущему selectedType. */
+function syncTypeSwitch(): void {
+  $$('#transactionForm .type-switch button').forEach((b) => {
+    b.classList.toggle('selected', (b as HTMLElement).dataset.type === selectedType);
+  });
+}
 
 // ---- Переключение экранов ----
 
@@ -79,7 +94,7 @@ function setPage(name: string): void {
   $$('.nav-item').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.page === name));
   $('.page.active')?.scrollTo(0, 0);
   renderIcons();
-  if (name === 'analytics') void renderAnalytics(analyticsPeriod);
+  if (name === 'analytics') void renderAnalytics(analyticsPeriod, analyticsMonth);
   if (name === 'budget') void renderBudget();
 }
 
@@ -88,25 +103,28 @@ async function refreshAll(): Promise<void> {
   await loadCore();
   invalidateAnalytics();
   await renderHome();
-  renderHomePeriod();
   renderTransactions();
   renderCategoryFilterOptions();
+  syncMonthLabels();
   await renderBudget();
   const active = $('.page.active')?.id.replace('page-', '');
-  if (active === 'analytics') await renderAnalytics(analyticsPeriod);
+  if (active === 'analytics') await renderAnalytics(analyticsPeriod, analyticsMonth);
 }
 
 // ---- Модальное окно операции ----
 
-function openModal(type: 'expense' | 'income' = 'expense', editing?: Transaction): void {
-  selectedType = type;
+function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
+  // Для новой операции сохраняем последний выбранный тип (доход/расход),
+  // а поля формы всегда очищаем — старые значения не должны переноситься.
+  selectedType = editing?.type ?? type ?? selectedType;
   editingTransactionId = editing?.id ?? null;
   $('#modalTitle').textContent = editing ? 'Изменить операцию' : 'Новая операция';
   $('#submitTransaction').textContent = editing ? 'Сохранить' : 'Добавить операцию';
   (($('#transactionForm').querySelector('.type-switch') as HTMLElement) ?? null).style.display = editing ? 'none' : '';
-  $('#amountInput')!.setAttribute('value', editing ? String(editing.amount_rubles) : '');
-  $('#dateInput')!.setAttribute('value', editing ? editing.date : todayIso());
-  $('#noteInput')!.setAttribute('value', editing ? editing.note : '');
+  ($('#amountInput') as HTMLInputElement).value = editing ? String(editing.amount_rubles) : '';
+  ($('#dateInput') as HTMLInputElement).value = editing ? editing.date : todayIso();
+  ($('#noteInput') as HTMLInputElement).value = editing ? editing.note : '';
+  syncTypeSwitch();
   selectedCategoryId = editing?.category_id ?? null;
   selectedCategoryId = renderCategoryPicker(selectedType, selectedCategoryId);
   $('#modalBackdrop').classList.remove('hidden');
@@ -304,10 +322,10 @@ function bindEvents(): void {
   $('#modalBackdrop').addEventListener('mousedown', (e) => {
     if (e.target === $('#modalBackdrop')) closeModal();
   });
-  $$('.type-switch button').forEach((b) =>
+  $$('#transactionForm .type-switch button').forEach((b) =>
     b.addEventListener('click', () => {
       selectedType = (b as HTMLElement).dataset.type as 'income' | 'expense';
-      $$('.type-switch button').forEach((x) => x.classList.toggle('selected', x === b));
+      syncTypeSwitch();
       selectedCategoryId = renderCategoryPicker(selectedType, selectedCategoryId);
     }),
   );
@@ -359,32 +377,30 @@ function bindEvents(): void {
     transactionDetails(tx, (t) => openModal(t.type, t), () => void refreshAll());
   });
 
-  // Период на главной
-  $('#homePeriod').addEventListener('click', () => {
-    monthPickerDialog(store.month, async (month) => {
-      store.month = month;
-      renderHomePeriod();
-      await renderHome();
-      await renderBudget();
-    });
-  });
-
-  // Аналитика: период
+  // Аналитика: период и месяц
   $('#analyticsPeriod').addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-period]');
     if (!btn) return;
     analyticsPeriod = (btn as HTMLElement).dataset.period as 'week' | 'month' | 'quarter' | 'year';
     $$('#analyticsPeriod button').forEach((x) => x.classList.toggle('selected', x === btn));
-    void renderAnalytics(analyticsPeriod);
+    void renderAnalytics(analyticsPeriod, analyticsMonth);
   });
   $('#analyticsMonth').addEventListener('click', () => {
-    monthPickerDialog(store.month, async (month) => {
-      store.month = month;
-      await renderAnalytics(analyticsPeriod);
+    monthPickerDialog(analyticsMonth, async (month) => {
+      analyticsMonth = month;
+      syncMonthLabels();
+      await renderAnalytics(analyticsPeriod, analyticsMonth);
     });
   });
 
-  // Бюджет
+  // Бюджет: месяц и лимиты
+  $('#budgetMonth').addEventListener('click', () => {
+    monthPickerDialog(store.month, async (month) => {
+      store.month = month;
+      syncMonthLabels();
+      await renderBudget();
+    });
+  });
   $('#editBudget').addEventListener('click', async () => {
     const current = (await budgetFor(store.month)).total_limit_rubles;
     const value = await promptDialog('Месячный лимит', 'Лимит в рублях (0 — снять)', current ? String(current) : '');
@@ -498,7 +514,8 @@ async function start(): Promise<void> {
   ($('#notificationsSetting') as HTMLInputElement).checked = store.settings?.budget_notifications ?? true;
 
   store.month = currentMonth();
-  renderHomePeriod();
+  analyticsMonth = currentMonth();
+  syncMonthLabels();
   renderCategoryFilterOptions();
   renderTransactions();
   await renderHome();

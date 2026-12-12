@@ -224,7 +224,7 @@ export function createMockHandlers(): Record<string, Handler> {
   };
 
   const handlers: Record<string, Handler> = {
-    app_version: () => '1.0.0-mock',
+    app_version: () => '1.1.0-mock',
 
     get_settings: () => db.settings,
 

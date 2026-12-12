@@ -7,7 +7,7 @@
 
 import type { CategoryShare, Goal, PeriodTotals, Transaction, TrendPoint } from './services/api';
 import { api } from './services/api';
-import { ALL_TIME_FROM, ALL_TIME_TO, formatDate, money, percent, shortBucketLabel, signedMoney, todayIso } from './format';
+import { analyticsRange, currentMonth, formatDate, monthBounds, money, percent, previousAnalyticsRange, shortBucketLabel, signedMoney, todayIso } from './format';
 import { allTimeTotals, budgetFor, categoryBudgetsFor, sharesFor, store, totalsFor, trendFor, visibleCategories } from './store';
 import { $, $$, emptyState, escapeHtml, renderIcons } from './ui';
 
@@ -24,27 +24,28 @@ export function transactionMarkup(t: Transaction): string {
   </article>`;
 }
 
-/** Сводка на главной: все доходы и расходы за всё время. */
+/** Сводка: общий баланс за всё время, доходы и расходы за текущий месяц. */
 export async function renderHome(): Promise<void> {
-  const totals = await allTimeTotals();
-  $('#totalBalance').textContent = money(totals.net_rubles);
-  $('#homeIncome').textContent = money(totals.income_rubles);
-  $('#homeExpense').textContent = money(totals.expense_rubles);
+  const allTime = await allTimeTotals();
+  const [monthFrom] = monthBounds(currentMonth());
+  const monthTotals = await totalsFor(monthFrom, todayIso());
+  $('#totalBalance').textContent = money(allTime.net_rubles);
+  $('#homeIncome').textContent = money(monthTotals.income_rubles);
+  $('#homeExpense').textContent = money(monthTotals.expense_rubles);
 
-  // Пончик и легенда за всё время
-  const shares = await sharesFor(ALL_TIME_FROM, ALL_TIME_TO);
+  // Категории расходов также ограничены текущим месяцем.
+  const shares = await sharesFor(monthFrom, todayIso());
   const donut = $('#homeDonut') as HTMLElement;
   const total = shares.reduce((s, x) => s + x.amount_rubles, 0);
   $('#homeDonut .donut-center strong').textContent = money(total);
   $('#homeLegend').innerHTML = shares.length
-    ? shares
-        .slice(0, 4)
+    ? shares.slice(0, 4)
         .map((s) => `<div class="legend-row"><span class="legend-dot ${s.color}"></span><span>${escapeHtml(s.name)}</span><b>${s.percent}%</b></div>`)
         .join('')
-    : `<div class="legend-row"><span class="legend-dot green"></span><span>Нет расходов</span><b></b></div>`;
+    : `<div class="legend-row"><span class="legend-dot green"></span><span>Нет расходов за месяц</span><b></b></div>`;
   donut.style.background = donutGradient(shares);
 
-  // Последние операции за всё время
+  // Последние операции остаются из всей истории.
   const recent = store.transactions.slice(0, 3);
   $('#recentTransactions').innerHTML = recent.length
     ? recent.map(transactionMarkup).join('')
@@ -104,75 +105,99 @@ function donutGradient(shares: CategoryShare[]): string {
 /** Аналитика: карточки, график, структура, сравнение. */
 export async function renderAnalytics(
   period: 'week' | 'month' | 'quarter' | 'year',
-  month: string,
 ): Promise<void> {
-  const { analyticsRange } = await import('./format');
-  const [from, to] = analyticsRange(period, month);
+  const [from, to] = analyticsRange(period);
+  const [previousFrom, previousTo] = previousAnalyticsRange(period);
   const totals = await totalsFor(from, to);
+  const previousTotals = await totalsFor(previousFrom, previousTo);
   $('#analyticsIncome').textContent = money(totals.income_rubles);
   $('#analyticsExpense').textContent = money(totals.expense_rubles);
+  $('#analyticsPeriodCaption').textContent = `${formatDate(from)} — ${formatDate(to)}`;
 
-  // График движения средств
-  const grouping = period === 'week' ? 'day' : period === 'year' ? 'month' : 'day';
+  const grouping = period === 'week' || period === 'month' ? 'day' : 'month';
   const points = await trendFor(from, to, grouping);
   renderLineChart(points, totals);
 
-  // Структура расходов
   const shares = await sharesFor(from, to);
   $('#analyticsBreakdown').innerHTML = shares.length
-    ? shares
-        .map(
-          (s) => `<div class="breakdown-row">
-            <span class="breakdown-label"><i class="legend-dot ${s.color}"></i>${escapeHtml(s.name)}</span>
-            <strong>${money(s.amount_rubles)} · ${s.percent}%</strong>
-            <div class="breakdown-track"><i style="width:${s.percent}%;background:var(--${s.color})"></i></div>
-          </div>`,
-        )
-        .join('')
+    ? shares.map((s) => `<div class="breakdown-row">
+        <span class="breakdown-label"><i class="legend-dot ${s.color}"></i>${escapeHtml(s.name)}</span>
+        <strong>${money(s.amount_rubles)} · ${s.percent}%</strong>
+        <div class="breakdown-track"><i style="width:${s.percent}%;background:var(--${s.color})"></i></div>
+      </div>`).join('')
     : emptyState('pie-chart', 'Расходов за период нет');
 
-  // Сравнение с предыдущим периодом
-  const { compareFor } = await import('./store');
-  const cmp = await compareFor(from, to);
-  // Заголовок блока обязан называть реальный предыдущий период.
   const titleEl = document.getElementById('comparisonTitle');
   if (titleEl) titleEl.textContent = comparisonTitle(period);
-  const comparePanel = $('.comparison-panel');
-  if (comparePanel) {
-    const max = Math.max(cmp.current_expense_minor, cmp.previous_expense_minor, 1);
-    const prevLabel = compareLabel(cmp.previous_date_from, cmp.previous_date_to);
-    const currLabel = compareLabel(from, to);
-      comparePanel.innerHTML = `
-      <div class="compare-row"><span>${escapeHtml(prevLabel)}</span><div class="compare-track"><i style="width:${(cmp.previous_expense_minor / max) * 100}%"></i></div><b>${money(cmp.previous_expense_minor / 100)}</b></div>
-      <div class="compare-row"><span>${escapeHtml(currLabel)}</span><div class="compare-track"><i class="current" style="width:${(cmp.current_expense_minor / max) * 100}%"></i></div><b>${money(cmp.current_expense_minor / 100)}</b></div>
-      ${comparisonCaption(cmp)}`;
-  }
+  renderComparisonPanel(totals, previousTotals, from, to, previousFrom, previousTo);
   renderIcons();
 }
 
-/** Заголовок блока сравнения в зависимости от периода. */
+function renderComparisonPanel(
+  current: PeriodTotals,
+  previous: PeriodTotals,
+  currentFrom: string,
+  currentTo: string,
+  previousFrom: string,
+  previousTo: string,
+): void {
+  const panel = $('.comparison-panel');
+  if (!panel) return;
+  const currentAmount = current.expense_minor;
+  const previousAmount = previous.expense_minor;
+
+  if (currentAmount === 0 && previousAmount === 0) {
+    panel.classList.add('is-empty');
+    panel.innerHTML = `<div class="comparison-empty">
+      <i data-lucide="calendar-x"></i>
+      <strong>Пока нет данных для сравнения</strong>
+      <span>За оба периода расходов не было</span>
+    </div>`;
+    return;
+  }
+
+  panel.classList.remove('is-empty');
+  const max = Math.max(currentAmount, previousAmount, 1);
+  const previousLabel = compareLabel(previousFrom, previousTo);
+  const currentLabel = compareLabel(currentFrom, currentTo);
+  const previousRow = previousAmount > 0
+    ? `<div class="compare-row">
+        <span>${escapeHtml(previousLabel)}</span>
+        <div class="compare-track"><i style="width:${Math.max(2, previousAmount / max * 100)}%"></i></div>
+        <b>${money(previousAmount / 100)}</b>
+      </div>`
+    : `<div class="compare-row compare-row-no-data">
+        <span>${escapeHtml(previousLabel)}</span><span class="compare-no-data">Нет данных</span>
+      </div>`;
+  const currentRow = currentAmount > 0
+    ? `<div class="compare-row">
+        <span>${escapeHtml(currentLabel)}</span>
+        <div class="compare-track"><i class="current" style="width:${Math.max(2, currentAmount / max * 100)}%"></i></div>
+        <b>${money(currentAmount / 100)}</b>
+      </div>`
+    : `<div class="compare-row compare-row-no-data">
+        <span>${escapeHtml(currentLabel)}</span><span class="compare-no-data">Нет расходов</span>
+      </div>`;
+
+  panel.innerHTML = `${previousRow}${currentRow}${comparisonCaption(previousAmount, currentAmount)}`;
+}
+
+/** Заголовок сравнения для выбранного периода. */
 function comparisonTitle(period: 'week' | 'month' | 'quarter' | 'year'): string {
   switch (period) {
-    case 'week':
-      return 'Сравнение с прошлой неделей';
-    case 'quarter':
-      return 'Сравнение с прошлым кварталом';
-    case 'year':
-      return 'Сравнение с прошлым годом';
-    case 'month':
-      return 'Сравнение с прошлым месяцем';
+    case 'week': return 'Сравнение с прошлой неделей';
+    case 'month': return 'Сравнение с прошлым месяцем';
+    case 'quarter': return 'Сравнение с предыдущими 3 месяцами';
+    case 'year': return 'Сравнение с прошлым годом';
   }
 }
 
-/** Компактная подпись периода для строк сравнения: месяц/диапазон дат. */
 function compareLabel(from: string, to: string): string {
   const fy = Number(from.slice(0, 4));
   const fm = Number(from.slice(5, 7));
   const ty = Number(to.slice(0, 4));
   const tm = Number(to.slice(5, 7));
-  if (fy === ty && fm === tm && from.endsWith('-01') && isMonthEnd(to)) {
-    return monthName(fy, fm);
-  }
+  if (fy === ty && fm === tm && from.endsWith('-01') && isMonthEnd(to)) return monthName(fy, fm);
   return `${shortDate(from)}–${shortDate(to)}`;
 }
 
@@ -192,33 +217,36 @@ function shortDate(dateIso: string): string {
   return `${dateIso.slice(8, 10)}.${dateIso.slice(5, 7)}`;
 }
 
-function comparisonCaption(cmp: import('./services/api').PeriodComparison): string {
-  if (cmp.expense_change_percent === null) {
-    return `<p class="small"><i data-lucide="circle-alert"></i> Нет данных за предыдущий период</p>`;
+function comparisonCaption(previousAmount: number, currentAmount: number): string {
+  if (previousAmount === 0) {
+    return `<p class="comparison-note"><i data-lucide="info"></i> Нет данных за предыдущий период</p>`;
   }
-  const down = cmp.expense_change_percent < 0;
+  const change = (currentAmount - previousAmount) / previousAmount * 100;
+  if (change === 0) return `<p class="comparison-note"><i data-lucide="minus"></i> Расходы не изменились</p>`;
+  const down = change < 0;
   const cls = down ? 'positive' : 'negative';
   const icon = down ? 'trending-down' : 'trending-up';
   const word = down ? 'снизились' : 'выросли';
-  return `<p class="${cls} small"><i data-lucide="${icon}"></i> Расходы ${word} на ${Math.abs(cmp.expense_change_percent).toFixed(1).replace('.', ',')}%</p>`;
+  return `<p class="${cls} small"><i data-lucide="${icon}"></i> Расходы ${word} на ${Math.abs(change).toFixed(1).replace('.', ',')}%</p>`;
 }
 
 /** SVG-график доходов/расходов (тривиальные полилинии по точкам). */
 function renderLineChart(points: TrendPoint[], totals: PeriodTotals): void {
   const area = $('.chart-area');
   const xLabels = $('.chart-x-labels');
-  const yLabels = $('.chart-y-labels');
   const summary = $('.chart-summary');
-  if (!area || !xLabels || !yLabels || !summary) return;
+  const panel = $('.chart-panel');
+  if (!area || !xLabels || !summary) return;
 
   if (points.length === 0) {
-    area.innerHTML = emptyState('chart-line', 'Нет операций за период');
+    panel?.classList.add('is-empty');
+    area.innerHTML = emptyState('chart-line', 'Нет операций за выбранный период');
     xLabels.innerHTML = '';
-    yLabels.innerHTML = '';
-    summary.innerHTML = `<strong>0 ₽</strong><span class="muted small">нет данных</span>`;
+    summary.innerHTML = '';
     return;
   }
 
+  panel?.classList.remove('is-empty');
   const maxMinor = Math.max(...points.flatMap((p) => [p.income_minor, p.expense_minor]), 1);
   const niceMax = niceCeil(maxMinor / 100); // в рублях
   const height = 178;

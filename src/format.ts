@@ -89,38 +89,69 @@ export function shiftMonth(month: string, delta: number): string {
 }
 
 /**
- * Период кнопки аналитики → границы [from, to].
- *
- * `month` — выбранный в календаре месяц-опора: для месяца это сам месяц,
- * для квартала/года — квартал/год, в который он входит. Для недели берётся
- * текущая неделя, если выбран текущий месяц, иначе последняя неделя месяца.
+ * Аналитический период относительно текущей локальной даты.
+ * Неделя начинается в понедельник; незавершённые периоды заканчиваются сегодня.
  */
 export function analyticsRange(
   period: 'week' | 'month' | 'quarter' | 'year',
-  month: string = currentMonth(),
+  today: string = todayIso(),
 ): [string, string] {
-  const [yearPart, monthPart] = month.split('-');
-  const y = Number(yearPart);
-  const m = Number(monthPart ?? 1) - 1;
+  const anchor = parseIsoLocal(today);
+  const year = anchor.getFullYear();
+  const monthIndex = anchor.getMonth();
   switch (period) {
     case 'week': {
-      const anchor = month === currentMonth() ? new Date() : new Date(y, m + 1, 0);
-      const weekday = (anchor.getDay() + 6) % 7; // понедельник = 0
-      const from = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - weekday);
-      const to = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - weekday + 6);
-      return [isoOf(from), isoOf(to)];
+      const weekday = (anchor.getDay() + 6) % 7;
+      const from = new Date(year, monthIndex, anchor.getDate() - weekday, 12);
+      return [isoOf(from), today];
     }
     case 'month':
-      return monthBounds(month);
-    case 'quarter': {
-      const qStart = Math.floor(m / 3) * 3;
-      const from = new Date(y, qStart, 1);
-      const to = new Date(y, qStart + 3, 0);
-      return [isoOf(from), isoOf(to)];
-    }
+      return [isoOf(new Date(year, monthIndex, 1, 12)), today];
+    case 'quarter':
+      return [isoOf(new Date(year, monthIndex - 2, 1, 12)), today];
     case 'year':
-      return [`${y}-01-01`, `${y}-12-31`];
+      return [`${year}-01-01`, today];
   }
+}
+
+/** Предыдущий сопоставимый период, включая короткие месяцы и високосные годы. */
+export function previousAnalyticsRange(
+  period: 'week' | 'month' | 'quarter' | 'year',
+  today: string = todayIso(),
+): [string, string] {
+  const [currentFrom, currentTo] = analyticsRange(period, today);
+  switch (period) {
+    case 'week':
+      return [shiftIsoDays(currentFrom, -7), shiftIsoDays(currentTo, -7)];
+    case 'month': {
+      const [year, month] = currentTo.split('-').map(Number);
+      return [isoOf(new Date(year, month - 2, 1, 12)), shiftIsoMonths(currentTo, -1)];
+    }
+    case 'quarter':
+      return [monthBounds(shiftMonth(currentFrom.slice(0, 7), -3))[0], shiftIsoMonths(currentTo, -3)];
+    case 'year': {
+      const previousYear = Number(currentTo.slice(0, 4)) - 1;
+      return [`${previousYear}-01-01`, shiftIsoMonths(currentTo, -12)];
+    }
+  }
+}
+
+function parseIsoLocal(value: string): Date {
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(year, month - 1, day, 12);
+}
+
+function shiftIsoDays(value: string, delta: number): string {
+  const date = parseIsoLocal(value);
+  date.setDate(date.getDate() + delta);
+  return isoOf(date);
+}
+
+function shiftIsoMonths(value: string, delta: number): string {
+  const [year, month, day] = value.split('-').map(Number);
+  const targetMonth = new Date(year, month - 1 + delta, 1, 12);
+  const lastDay = new Date(targetMonth.getFullYear(), targetMonth.getMonth() + 1, 0).getDate();
+  return isoOf(new Date(targetMonth.getFullYear(), targetMonth.getMonth(), Math.min(day, lastDay), 12));
 }
 
 function isoOf(d: Date): string {

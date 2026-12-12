@@ -145,11 +145,8 @@ export function allTimeTotals(): Promise<PeriodTotals> {
 }
 
 /** Итоги текущего периода аналитики. */
-export function analyticsTotalsFor(
-  period: 'week' | 'month' | 'quarter' | 'year',
-  month: string = currentMonth(),
-): Promise<PeriodTotals> {
-  const [from, to] = analyticsRange(period, month);
+export function analyticsTotalsFor(period: 'week' | 'month' | 'quarter' | 'year'): Promise<PeriodTotals> {
+  const [from, to] = analyticsRange(period);
   return totalsFor(from, to);
 }
 

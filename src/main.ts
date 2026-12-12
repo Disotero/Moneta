@@ -77,12 +77,9 @@ let selectedType: 'expense' | 'income' = 'expense';
 let selectedCategoryId: number | null = null;
 let editingTransactionId: number | null = null;
 let analyticsPeriod: 'week' | 'month' | 'quarter' | 'year' = 'month';
-let analyticsMonth = currentMonth();
 
-/** Показывает выбранные месяцы на кнопках аналитики и бюджета. */
+/** Обновляет подпись выбранного месяца бюджета. */
 function syncMonthLabels(): void {
-  const analyticsSpan = document.querySelector('#analyticsMonth span');
-  if (analyticsSpan) analyticsSpan.textContent = monthTitle(analyticsMonth);
   const budgetSpan = document.querySelector('#budgetMonth span');
   if (budgetSpan) budgetSpan.textContent = monthTitle(store.month);
 }
@@ -101,7 +98,7 @@ function setPage(name: string): void {
   $$('.nav-item').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.page === name));
   $('.page.active')?.scrollTo(0, 0);
   renderIcons();
-  if (name === 'analytics') void renderAnalytics(analyticsPeriod, analyticsMonth);
+  if (name === 'analytics') void renderAnalytics(analyticsPeriod);
   if (name === 'budget') void renderBudget();
 }
 
@@ -115,7 +112,7 @@ async function refreshAll(): Promise<void> {
   syncMonthLabels();
   await renderBudget();
   const active = $('.page.active')?.id.replace('page-', '');
-  if (active === 'analytics') await renderAnalytics(analyticsPeriod, analyticsMonth);
+  if (active === 'analytics') await renderAnalytics(analyticsPeriod);
 }
 
 // ---- Модальное окно операции ----
@@ -432,20 +429,13 @@ function bindEvents(): void {
     transactionDetails(tx, (t) => openModal(t.type, t), () => void refreshAll());
   });
 
-  // Аналитика: период и месяц
+  // Аналитика: период автоматически рассчитывается относительно текущей даты.
   $('#analyticsPeriod').addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-period]');
     if (!btn) return;
     analyticsPeriod = (btn as HTMLElement).dataset.period as 'week' | 'month' | 'quarter' | 'year';
-    $$('#analyticsPeriod button').forEach((x) => x.classList.toggle('selected', x === btn));
-    void renderAnalytics(analyticsPeriod, analyticsMonth);
-  });
-  $('#analyticsMonth').addEventListener('click', () => {
-    monthPickerDialog(analyticsMonth, async (month) => {
-      analyticsMonth = month;
-      syncMonthLabels();
-      await renderAnalytics(analyticsPeriod, analyticsMonth);
-    });
+    $('#analyticsPeriod button').forEach((x) => x.classList.toggle('selected', x === btn));
+    void renderAnalytics(analyticsPeriod);
   });
 
   // Бюджет: месяц и лимиты
@@ -599,7 +589,6 @@ async function start(): Promise<void> {
   void updatePinRow();
 
   store.month = currentMonth();
-  analyticsMonth = currentMonth();
   syncMonthLabels();
   renderCategoryFilterOptions();
   renderTransactions();

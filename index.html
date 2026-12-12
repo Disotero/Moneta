@@ -33,8 +33,8 @@
         <div class="balance-caption">Остаток за всё время</div>
         <div class="balance-divider"></div>
         <div class="income-expense">
-          <div><span class="metric-label"><i data-lucide="arrow-down-left"></i> Доходы</span><strong class="positive" id="homeIncome">75 000 ₽</strong></div>
-          <div><span class="metric-label"><i data-lucide="arrow-up-right"></i> Расходы</span><strong class="negative" id="homeExpense">26 250 ₽</strong></div>
+          <div><span class="metric-label"><i data-lucide="arrow-down-left"></i> Доходы</span><strong class="positive" id="homeIncome">75 000 ₽</strong><small class="home-period-note">За текущий месяц</small></div>
+          <div><span class="metric-label"><i data-lucide="arrow-up-right"></i> Расходы</span><strong class="negative" id="homeExpense">26 250 ₽</strong><small class="home-period-note">За текущий месяц</small></div>
         </div>
       </article>
 
@@ -64,10 +64,11 @@
     </section>
 
     <section class="page" id="page-analytics">
-      <div class="page-heading"><div><p class="eyebrow">ОБЗОР ФИНАНСОВ</p><h1>Аналитика</h1></div><button class="period-button" id="analyticsMonth" title="Выбрать месяц аналитики"><span>Декабрь 2026</span><i data-lucide="calendar-days"></i></button></div>
+      <div class="page-heading"><div><p class="eyebrow">ОБЗОР ФИНАНСОВ</p><h1>Аналитика</h1></div></div>
       <div class="segmented" id="analyticsPeriod">
         <button data-period="week">Неделя</button><button class="selected" data-period="month">Месяц</button><button data-period="quarter">3 мес.</button><button data-period="year">Год</button>
       </div>
+      <p class="period-caption" id="analyticsPeriodCaption"></p>
       <div class="stat-grid">
         <article class="panel stat-card"><span class="metric-label"><i class="dot-icon green"></i> Доходы</span><strong class="positive" id="analyticsIncome">75 000 ₽</strong><small>За выбранный период</small></article>
         <article class="panel stat-card"><span class="metric-label"><i class="dot-icon red"></i> Расходы</span><strong class="negative" id="analyticsExpense">26 250 ₽</strong><small>За выбранный период</small></article>

@@ -11,11 +11,11 @@ Moneta — компактное приложение для учёта личн�
 
 ## Скачать и запустить
 
-Текущая версия — **1.2.0**.
+Текущая версия — **1.2.1**.
 
 1. Скачайте установщик из раздела [Releases](../../releases):
-   - **`Moneta_1.2.0_x64-setup.exe`** — NSIS-установщик (рекомендуется);
-   - **`Moneta_1.2.0_x64_en-US.msi`** — MSI для установки в организациях.
+   - **`Moneta_1.2.1_x64-setup.exe`** — NSIS-установщик (рекомендуется);
+   - **`Moneta_1.2.1_x64_en-US.msi`** — MSI для установки в организациях.
 2. Запустите. Windows SmartScreen может предупредить о неизвестном издателе (exe не подписан) — «Подробнее» → «Выполнить в любом случае».
 3. При первом запуске база пустая, но категории уже на месте — можно сразу вносить операции.
 
@@ -90,7 +90,7 @@ npm run dev          # только фронтенд, в браузере с м�
 
 Сборка установщиков: `npm run tauri build` → NSIS и MSI в `src-tauri/target/release/bundle/`. На Linux сборка Tauri-крейта потребует webkit2gtk (GTK), поэтому Windows-установщики проще собирать на Windows или в WSL.
 
-CI ([`ci.yml`](.github/workflows/ci.yml)) на каждый push/PR прогоняет: `cargo test -p moneta-core`, смоук из 18 сценариев, clippy, fmt, `tsc --noEmit` и `vite build`.
+CI ([`ci.yml`](.github/workflows/ci.yml)) на каждый push/PR прогоняет: `cargo test -p moneta-core`, смоук из 18 сценариев, clippy, fmt, `tsc --noEmit` и `vite build`. Windows-релиз собирается workflow [`release.yml`](.github/workflows/release.yml): откройте Actions → Windows Release → Run workflow и укажите версию из `tauri.conf.json`; workflow создаст тег, GitHub Release, NSIS `.exe`, MSI и `SHA256SUMS.txt`.
 
 ---
 

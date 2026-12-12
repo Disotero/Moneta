@@ -138,7 +138,7 @@ export function previousAnalyticsRange(
 
 function parseIsoLocal(value: string): Date {
   const [year, month, day] = value.split('-').map(Number);
-  return new Date(year, month - 1, day, 12);
+  return new Date(year!, month! - 1, day!, 12);
 }
 
 function shiftIsoDays(value: string, delta: number): string {
@@ -149,9 +149,9 @@ function shiftIsoDays(value: string, delta: number): string {
 
 function shiftIsoMonths(value: string, delta: number): string {
   const [year, month, day] = value.split('-').map(Number);
-  const targetMonth = new Date(year, month - 1 + delta, 1, 12);
+  const targetMonth = new Date(year!, month! - 1 + delta, 1, 12);
   const lastDay = new Date(targetMonth.getFullYear(), targetMonth.getMonth() + 1, 0).getDate();
-  return isoOf(new Date(targetMonth.getFullYear(), targetMonth.getMonth(), Math.min(day, lastDay), 12));
+  return isoOf(new Date(targetMonth.getFullYear(), targetMonth.getMonth(), Math.min(day!, lastDay), 12));
 }
 
 function isoOf(d: Date): string {

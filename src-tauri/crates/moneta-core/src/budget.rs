@@ -206,6 +206,70 @@ pub fn set_category_limit(
     category_budgets(conn, month)
 }
 
+/// Результат копирования бюджета на другой месяц.
+#[derive(Debug, Serialize)]
+pub struct BudgetCopyResult {
+    /// Скопирован ли общий лимит (в целевом месяце его не было).
+    pub total_copied: bool,
+    /// Сколько лимитов категорий скопировано (существующие не затираются).
+    pub category_limits_copied: usize,
+}
+
+/// Копирует бюджет месяца `from` в месяц `to` (например, на следующий).
+///
+/// Уже заданные в целевом месяце лимиты не перезаписываются — копируются
+/// только отсутствующие. Вся операция атомарна.
+pub fn copy_month(conn: &Connection, from: &str, to: &str) -> MonetaResult<BudgetCopyResult> {
+    validation::validate_month(from)?;
+    validation::validate_month(to)?;
+    if from == to {
+        return Err(MonetaError::msg("Нельзя копировать бюджет того же месяца"));
+    }
+    let has_source: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM budgets WHERE month = ?1",
+        params![from],
+        |r| r.get(0),
+    )?;
+    let has_source_limits: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM category_budgets WHERE month = ?1",
+        params![from],
+        |r| r.get(0),
+    )?;
+    if has_source == 0 && has_source_limits == 0 {
+        return Err(MonetaError::msg("В месяце-источнике нет ни одного лимита"));
+    }
+
+    conn.execute_batch("BEGIN")?;
+    let result = (|| -> MonetaResult<BudgetCopyResult> {
+        let total_rows = conn.execute(
+            "INSERT INTO budgets (month, total_limit) \
+             SELECT ?2, total_limit FROM budgets WHERE month = ?1 \
+             ON CONFLICT(month) DO NOTHING",
+            params![from, to],
+        )?;
+        let category_rows = conn.execute(
+            "INSERT INTO category_budgets (category_id, month, amount) \
+             SELECT category_id, ?2, amount FROM category_budgets WHERE month = ?1 \
+             ON CONFLICT(category_id, month) DO NOTHING",
+            params![from, to],
+        )?;
+        Ok(BudgetCopyResult {
+            total_copied: total_rows > 0,
+            category_limits_copied: category_rows,
+        })
+    })();
+    match result {
+        Ok(value) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(value)
+        }
+        Err(err) => {
+            conn.execute_batch("ROLLBACK")?;
+            Err(err)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +394,42 @@ mod tests {
             )
             .unwrap();
         assert!(set_category_limit(&conn, "2026-12", salary, "1000").is_err());
+    }
+
+    #[test]
+    fn copy_month_copies_only_missing_limits() {
+        let conn = open_in_memory().unwrap();
+        let food = food_id(&conn);
+        let cafe: i64 = conn
+            .query_row("SELECT id FROM categories WHERE name='Кафе'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+
+        set_total_limit(&conn, "2026-12", "40000").unwrap();
+        set_category_limit(&conn, "2026-12", food, "15000").unwrap();
+        set_category_limit(&conn, "2026-12", cafe, "5000").unwrap();
+
+        // В январе пользователь уже задал свой лимит кафе и общий лимит.
+        set_total_limit(&conn, "2027-01", "60000").unwrap();
+        set_category_limit(&conn, "2027-01", cafe, "9000").unwrap();
+
+        let result = copy_month(&conn, "2026-12", "2027-01").unwrap();
+        assert!(!result.total_copied); // общий лимит января не тронут
+        assert_eq!(result.category_limits_copied, 1); // скопирован только Продукты
+
+        let january = overview(&conn, "2027-01").unwrap();
+        assert_eq!(january.total_limit_minor, 6_000_000); // не 40000, а свой
+        let limits = category_budgets(&conn, "2027-01").unwrap();
+        let by_name: std::collections::HashMap<&str, i64> = limits
+            .iter()
+            .map(|l| (l.name.as_str(), l.limit_minor))
+            .collect();
+        assert_eq!(by_name["Продукты"], 1_500_000);
+        assert_eq!(by_name["Кафе"], 900_000); // пользовательский лимит не перезаписан
+
+        // Источник без лимитов и копирование самого в себя отклоняются.
+        assert!(copy_month(&conn, "2027-05", "2027-06").is_err());
+        assert!(copy_month(&conn, "2026-12", "2026-12").is_err());
     }
 }

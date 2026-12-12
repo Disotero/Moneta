@@ -8,6 +8,7 @@
 use std::io::Write;
 use std::path::Path;
 
+use rusqlite::types::Value;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
@@ -64,16 +65,45 @@ pub struct ImportResult {
     pub created_categories: usize,
 }
 
-/// Экспортирует все операции в CSV (UTF-8 с BOM, разделитель `;`).
+/// Экспортирует операции в CSV (UTF-8 с BOM, разделитель `;`).
 ///
+/// `from`/`to` (YYYY-MM-DD, включительно) задают период; `None` — без границы.
 /// Возвращает число записанных строк данных (без заголовка).
-pub fn export_csv(conn: &Connection, path: &Path) -> MonetaResult<usize> {
-    let mut stmt = conn.prepare(
+pub fn export_csv(
+    conn: &Connection,
+    path: &Path,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> MonetaResult<usize> {
+    if let Some(from) = from {
+        validation::validate_date(from)?;
+    }
+    if let Some(to) = to {
+        validation::validate_date(to)?;
+    }
+    if let (Some(from), Some(to)) = (from, to) {
+        if from > to {
+            return Err(MonetaError::msg("Начало периода не может быть позже конца"));
+        }
+    }
+
+    let mut sql = String::from(
         "SELECT t.transaction_date, t.type, c.name, t.amount_minor, t.note \
-         FROM transactions t JOIN categories c ON c.id = t.category_id \
-         ORDER BY t.transaction_date DESC, t.id DESC",
-    )?;
-    let rows = stmt.query_map([], |row| {
+         FROM transactions t JOIN categories c ON c.id = t.category_id WHERE 1=1",
+    );
+    let mut values: Vec<Value> = Vec::new();
+    if let Some(from) = from {
+        sql.push_str(" AND t.transaction_date >= ?");
+        values.push(Value::from(from.to_string()));
+    }
+    if let Some(to) = to {
+        sql.push_str(" AND t.transaction_date <= ?");
+        values.push(Value::from(to.to_string()));
+    }
+    sql.push_str(" ORDER BY t.transaction_date DESC, t.id DESC");
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -379,7 +409,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let csv_path = dir.path().join("export.csv");
-        let count = export_csv(&conn, &csv_path).unwrap();
+        let count = export_csv(&conn, &csv_path, None, None).unwrap();
         assert_eq!(count, 1);
 
         let mut bytes = Vec::new();
@@ -462,6 +492,41 @@ mod tests {
         std::fs::write(&path, [0xFF, 0xFE, 0x00, 0x01]).unwrap();
         let conn = open_in_memory().unwrap();
         assert!(preview_import(&conn, &path).is_err());
+    }
+
+    #[test]
+    fn export_respects_period() {
+        let conn = open_in_memory().unwrap();
+        let food: i64 = conn
+            .query_row(
+                "SELECT id FROM categories WHERE name='Продукты'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        for date in ["2026-11-15", "2026-12-05", "2026-12-20"] {
+            crate::transactions::create(
+                &conn,
+                &crate::transactions::TransactionInput {
+                    tx_type: "expense".into(),
+                    category_id: food,
+                    amount_rubles: "100".into(),
+                    date: date.into(),
+                    note: "".into(),
+                },
+            )
+            .unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("period.csv");
+        // Только декабрь.
+        let count = export_csv(&conn, &path, Some("2026-12-01"), Some("2026-12-31")).unwrap();
+        assert_eq!(count, 2);
+        // Только нижняя граница.
+        let count = export_csv(&conn, &path, Some("2026-12-06"), None).unwrap();
+        assert_eq!(count, 1);
+        // Период с перепутанными границами отклоняется.
+        assert!(export_csv(&conn, &path, Some("2026-12-31"), Some("2026-12-01")).is_err());
     }
 
     #[test]

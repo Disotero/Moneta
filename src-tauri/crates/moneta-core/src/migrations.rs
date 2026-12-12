@@ -6,14 +6,14 @@
 
 use std::path::Path;
 
-use rusqlite::Connection;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ValueRef;
+use rusqlite::Connection;
 
 use crate::error::{MonetaError, MonetaResult};
 
 /// Номер текущей версии схемы.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Создаёт (или открывает) базу в указанном файле, применяет все недостающие
 /// миграции и включает внешние ключи. Вызывать один раз при старте приложения.
@@ -45,22 +45,18 @@ fn register_unicode_functions(conn: &Connection) -> MonetaResult<()> {
         "lower",
         1,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-        |ctx| {
-            match ctx.get_raw(0) {
-                ValueRef::Text(text) => Ok(Some(String::from_utf8_lossy(text).to_lowercase())),
-                _ => Ok(None),
-            }
+        |ctx| match ctx.get_raw(0) {
+            ValueRef::Text(text) => Ok(Some(String::from_utf8_lossy(text).to_lowercase())),
+            _ => Ok(None),
         },
     )?;
     conn.create_scalar_function(
         "upper",
         1,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-        |ctx| {
-            match ctx.get_raw(0) {
-                ValueRef::Text(text) => Ok(Some(String::from_utf8_lossy(text).to_uppercase())),
-                _ => Ok(None),
-            }
+        |ctx| match ctx.get_raw(0) {
+            ValueRef::Text(text) => Ok(Some(String::from_utf8_lossy(text).to_uppercase())),
+            _ => Ok(None),
         },
     )?;
     Ok(())
@@ -110,10 +106,54 @@ struct Migration {
     apply: fn(&Connection) -> MonetaResult<()>,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    apply: migrate_v1,
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        apply: migrate_v1,
+    },
+    Migration {
+        version: 2,
+        apply: migrate_v2,
+    },
+];
+
+/// Схема v2: повторяющиеся операции (регулярные платежи) и цели накоплений.
+fn migrate_v2(conn: &Connection) -> MonetaResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE recurring_transactions (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            type         TEXT NOT NULL CHECK (type IN ('income','expense')),
+            category_id  INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+            amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+            note         TEXT NOT NULL DEFAULT '',
+            -- daily | weekly | monthly | yearly
+            frequency    TEXT NOT NULL CHECK (frequency IN ('daily','weekly','monthly','yearly')),
+            start_date   TEXT NOT NULL,
+            next_date    TEXT NOT NULL,
+            is_active    INTEGER NOT NULL DEFAULT 1,
+            created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE INDEX idx_recurring_active_next ON recurring_transactions(is_active, next_date);
+        CREATE INDEX idx_recurring_category ON recurring_transactions(category_id);
+
+        CREATE TABLE goals (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            name         TEXT NOT NULL,
+            target_minor INTEGER NOT NULL CHECK (target_minor > 0),
+            saved_minor  INTEGER NOT NULL DEFAULT 0 CHECK (saved_minor >= 0),
+            deadline     TEXT,
+            note         TEXT NOT NULL DEFAULT '',
+            icon         TEXT NOT NULL DEFAULT 'piggy-bank',
+            color        TEXT NOT NULL DEFAULT 'green',
+            created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        "#,
+    )?;
+    Ok(())
+}
 
 /// Схема v1: транзакции, категории, бюджеты, настройки.
 fn migrate_v1(conn: &Connection) -> MonetaResult<()> {
@@ -253,6 +293,34 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 16);
+    }
+
+    #[test]
+    fn v2_creates_recurring_and_goals() {
+        let conn = open_in_memory().unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), 2);
+        for table in ["recurring_transactions", "goals"] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "таблица {table} должна существовать");
+        }
+    }
+
+    #[test]
+    fn upgrade_from_v1_database() {
+        // База версии 1 обновляется до версии 2 без потери данных.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA user_version = 1;").unwrap();
+        drop(conn);
+        let upgraded = open_and_migrate(&path).unwrap();
+        assert_eq!(read_user_version(&upgraded).unwrap(), 2);
     }
 
     #[test]

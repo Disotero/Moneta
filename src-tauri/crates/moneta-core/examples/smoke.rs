@@ -31,6 +31,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "удаление операции",
         "удаление категории с переносом",
         "перезапуск (повторное открытие базы)",
+        "повторяющиеся операции",
+        "цели накоплений",
+        "копия бюджета на следующий месяц",
+        "PIN-код блокировки",
     ];
     let mut step_no = 0;
     let mut passed = 0;
@@ -199,10 +203,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(!loaded.budget_notifications);
     passed += 1;
 
-    // 9. Экспорт CSV
+    // 9. Экспорт CSV (за декабрь)
     step!();
     let csv_path = dir.path().join("export.csv");
-    let exported = csv_io::export_csv(&conn, &csv_path)?;
+    let exported = csv_io::export_csv(&conn, &csv_path, Some("2026-12-01"), Some("2026-12-31"))?;
     assert_eq!(exported, 4);
     passed += 1;
 
@@ -290,6 +294,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(cats.iter().all(|c| c.name != "Питомцы"));
     passed += 1;
 
-    println!("SMOKE OK: {}/{} шагов пройдено", passed, 14);
+    // 15. Повторяющиеся операции
+    step!();
+    use moneta_core::goals;
+    use moneta_core::recurring;
+    let food_now = cats.iter().find(|c| c.name == "Продукты").unwrap().id;
+    recurring::create(
+        &conn2,
+        &recurring::RecurringInput {
+            tx_type: "expense".into(),
+            category_id: food_now,
+            amount_rubles: "2000".into(),
+            note: "подписка".into(),
+            frequency: "monthly".into(),
+            start_date: "2026-11-01".into(),
+        },
+    )?;
+    let created = recurring::materialize_due(&conn2, "2026-12-31")?;
+    // 1 ноября и 1 декабря.
+    assert_eq!(created, 2);
+    let rules = recurring::list(&conn2)?;
+    assert_eq!(rules[0].next_date, "2027-01-01");
+    // Поиск по операции, созданной правилом.
+    let found = transactions::list(
+        &conn2,
+        &TransactionFilter {
+            search: Some("подписка".into()),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(found.len(), 2);
+    passed += 1;
+
+    // 16. Цели накоплений
+    step!();
+    let goal = goals::create(
+        &conn2,
+        &goals::GoalInput {
+            name: "Отпуск".into(),
+            target_rubles: "50000".into(),
+            deadline: Some("2027-06-01".into()),
+            note: "".into(),
+            icon: "piggy-bank".into(),
+            color: "green".into(),
+        },
+    )?;
+    let after = goals::deposit(&conn2, goal.id, "12500.50")?;
+    assert_eq!(after.saved_minor, 1_250_050);
+    assert!((after.percent - 25.001).abs() < 0.01);
+    goals::withdraw(&conn2, goal.id, "0.50")?;
+    assert_eq!(goals::list(&conn2)?[0].saved_minor, 1_250_000);
+    passed += 1;
+
+    // 17. Копия бюджета на следующий месяц
+    step!();
+    let copied = budget::copy_month(&conn2, "2026-12", "2027-01")?;
+    assert!(copied.total_copied);
+    let january = budget::overview(&conn2, "2027-01")?;
+    assert_eq!(january.total_limit_minor, 4_000_000);
+    assert_eq!(budget::category_budgets(&conn2, "2027-01")?.len(), 1);
+    passed += 1;
+
+    // 18. PIN-код
+    step!();
+    use moneta_core::security;
+    assert!(!security::has_pin(&conn2)?);
+    security::set_pin(&conn2, "4321", None)?;
+    assert!(security::verify_pin(&conn2, "4321")?);
+    assert!(!security::verify_pin(&conn2, "1111")?);
+    assert!(security::set_pin(&conn2, "1111", Some("0000")).is_err());
+    security::remove_pin(&conn2, "4321")?;
+    assert!(!security::has_pin(&conn2)?);
+    // Категорию с активным правилом нельзя удалить молча.
+    let check = categories::delete_check(&conn2, food_now)?;
+    assert!(check.usage_count >= 1);
+    passed += 1;
+
+    println!("SMOKE OK: {}/{} шагов пройдено", passed, 18);
     Ok(())
 }

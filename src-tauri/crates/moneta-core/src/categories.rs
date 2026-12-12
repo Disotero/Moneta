@@ -143,19 +143,25 @@ pub fn set_hidden(conn: &Connection, id: i64, hidden: bool) -> MonetaResult<Cate
 /// Результат попытки удаления категории.
 #[derive(Debug, Serialize)]
 pub struct DeleteCheck {
-    /// Можно ли удалить категорию без переноса операций.
+    /// Можно ли удалить категорию без переноса операций и правил.
     pub can_delete: bool,
-    /// Число операций, ссылающихся на категорию.
+    /// Число операций и повторяющихся правил, ссылающихся на категорию.
     pub usage_count: i64,
 }
 
-/// Проверяет, что мешает удалению категории.
+/// Проверяет, что мешает удалению категории: операции и повторяющиеся правила.
 pub fn delete_check(conn: &Connection, id: i64) -> MonetaResult<DeleteCheck> {
-    let usage: i64 = conn.query_row(
+    let tx_usage: i64 = conn.query_row(
         "SELECT COUNT(*) FROM transactions WHERE category_id = ?1",
         params![id],
         |r| r.get(0),
     )?;
+    let recurring_usage: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM recurring_transactions WHERE category_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let usage = tx_usage + recurring_usage;
     Ok(DeleteCheck {
         can_delete: usage == 0,
         usage_count: usage,
@@ -205,6 +211,12 @@ pub fn delete_with_move(conn: &Connection, id: i64, move_to: Option<i64>) -> Mon
         let result = (|| -> MonetaResult<()> {
             conn.execute(
                 "UPDATE transactions SET category_id = ?1 WHERE category_id = ?2",
+                params![target, id],
+            )?;
+            // Повторяющиеся правила ссылаются на категорию с ON DELETE RESTRICT,
+            // поэтому переносим и их в одну транзакцию.
+            conn.execute(
+                "UPDATE recurring_transactions SET category_id = ?1 WHERE category_id = ?2",
                 params![target, id],
             )?;
             conn.execute("DELETE FROM categories WHERE id = ?1", params![id])?;
@@ -345,6 +357,37 @@ mod tests {
             )
             .unwrap();
         assert_eq!(moved, "Кафе");
+    }
+
+    #[test]
+    fn recurring_references_block_and_move() {
+        let conn = open_in_memory().unwrap();
+        let food = food_id(&conn);
+        let cafe = cafe_id(&conn);
+        // Правило ссылается на категорию без операций — просто так удалить нельзя.
+        crate::recurring::create(
+            &conn,
+            &crate::recurring::RecurringInput {
+                tx_type: "expense".into(),
+                category_id: food,
+                amount_rubles: "1000".into(),
+                note: "".into(),
+                frequency: "monthly".into(),
+                start_date: "2026-12-01".into(),
+            },
+        )
+        .unwrap();
+        let check = delete_check(&conn, food).unwrap();
+        assert!(!check.can_delete);
+        assert_eq!(check.usage_count, 1);
+
+        // Удаление без переноса отклоняется с понятным сообщением.
+        assert!(delete_with_move(&conn, food, None).is_err());
+
+        // Перенос в другую категорию того же типа переносит и правило.
+        delete_with_move(&conn, food, Some(cafe)).unwrap();
+        let rule = crate::recurring::list(&conn).unwrap();
+        assert_eq!(rule[0].category_name, "Кафе");
     }
 
     #[test]

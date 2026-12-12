@@ -77,6 +77,16 @@ pub fn validate_type(tx_type: &str) -> MonetaResult<()> {
     Ok(())
 }
 
+/// Проверяет частоту повторяющейся операции.
+pub fn validate_frequency(frequency: &str) -> MonetaResult<()> {
+    if !matches!(frequency, "daily" | "weekly" | "monthly" | "yearly") {
+        return Err(MonetaError::msg(
+            "Некорректная частота: допустимы daily, weekly, monthly, yearly",
+        ));
+    }
+    Ok(())
+}
+
 /// Проверяет дату в формате YYYY-MM-DD (включая реальность календаря).
 pub fn validate_date(date: &str) -> MonetaResult<()> {
     let bytes = date.as_bytes();

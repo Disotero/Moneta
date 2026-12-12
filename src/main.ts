@@ -10,7 +10,7 @@ import { core } from '@tauri-apps/api';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open, save, ask } from '@tauri-apps/plugin-dialog';
 import { api, configureInvoke, type Transaction, type TransactionInput } from './services/api';
-import { currentMonth, money, monthTitle, todayIso } from './format';
+import { currentMonth, money, monthTitle, shiftMonth, todayIso } from './format';
 import {
   bootstrapStore,
   budgetFor,
@@ -30,12 +30,19 @@ import {
 } from './render';
 import {
   confirmDialog,
+  exportRangeDialog,
+  goalsManagerDialog,
   importReportDialog,
   manageCategoriesDialog,
   monthPickerDialog,
+  pinMenuDialog,
   promptDialog,
+  recurringManagerDialog,
+  removePinFlow,
+  setPinFlow,
   transactionDetails,
 } from './dialogs';
+import { maybeLock } from './lock';
 import { $, $$, renderIcons, toast } from './ui';
 
 // ---- Инициализация транспорта ----
@@ -120,7 +127,8 @@ function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
   editingTransactionId = editing?.id ?? null;
   $('#modalTitle').textContent = editing ? 'Изменить операцию' : 'Новая операция';
   $('#submitTransaction').textContent = editing ? 'Сохранить' : 'Добавить операцию';
-  (($('#transactionForm').querySelector('.type-switch') as HTMLElement) ?? null).style.display = editing ? 'none' : '';
+  const typeSwitch = $('#transactionForm').querySelector('.type-switch') as HTMLElement | null;
+  typeSwitch?.style.setProperty('display', editing ? 'none' : '');
   ($('#amountInput') as HTMLInputElement).value = editing ? String(editing.amount_rubles) : '';
   ($('#dateInput') as HTMLInputElement).value = editing ? editing.date : todayIso();
   ($('#noteInput') as HTMLInputElement).value = editing ? editing.note : '';
@@ -167,16 +175,17 @@ async function submitTransaction(e: Event): Promise<void> {
     }
     closeModal();
     await refreshAll();
-    // Предупреждение о бюджете после добавления расхода.
-    if (input.type === 'expense') await warnIfBudgetExceeded();
+    // Предупреждение о бюджете месяца, к которому относится операция
+    // (раньше проверялся выбранный в приложении месяц — «не тот»).
+    if (input.type === 'expense') await warnIfBudgetExceeded(input.date.slice(0, 7));
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Не удалось сохранить операцию');
   }
 }
 
-async function warnIfBudgetExceeded(): Promise<void> {
+async function warnIfBudgetExceeded(month: string): Promise<void> {
   try {
-    const overview = await budgetFor(store.month);
+    const overview = await budgetFor(month);
     if (overview.exceeded && store.settings?.budget_notifications) {
       toast(`Бюджет превышен: потрачено ${money(overview.spent_rubles)} из ${money(overview.total_limit_rubles)}`);
     } else if (overview.total_limit_minor > 0 && overview.used_percent_raw >= 80 && store.settings?.budget_notifications) {
@@ -208,10 +217,14 @@ async function pickOpenFile(extensions: string[]): Promise<string | null> {
 
 async function exportData(): Promise<void> {
   try {
+    const range = await exportRangeDialog();
+    if (range === null) return;
     const path = await pickSaveFile(['csv'], 'moneta-transactions.csv');
     if (!path) return;
-    const count = await api.exportCsv(path);
-    toast(count > 0 ? `Экспортировано операций: ${count}` : 'Операций нет — файл с заголовком создан');
+    const from = range === 'all' ? null : range.from;
+    const to = range === 'all' ? null : range.to;
+    const count = await api.exportCsv(path, from, to);
+    toast(count > 0 ? `Экспортировано операций: ${count}` : 'Операций за период нет — файл с заголовком создан');
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Не удалось экспортировать CSV');
   }
@@ -265,6 +278,48 @@ async function restoreData(): Promise<void> {
 }
 
 // ---- Настройки ----
+
+async function editPin(): Promise<void> {
+  const action = await pinMenuDialog();
+  if (action === null) return;
+  if (action === 'remove') {
+    await removePinFlow();
+  } else {
+    const hasPin = await api.pinStatus().catch(() => false);
+    await setPinFlow(hasPin);
+  }
+  await updatePinRow();
+}
+
+async function updatePinRow(): Promise<void> {
+  try {
+    const has = await api.pinStatus();
+    const label = $('#pinState');
+    if (label) label.textContent = has ? 'Включён' : 'Выключен';
+  } catch {
+    // состояние PIN не критично
+  }
+}
+
+async function copyBudgetToNextMonth(): Promise<void> {
+  try {
+    const current = store.month;
+    const next = shiftMonth(current, 1);
+    const ok = await confirmDialog(
+      `Скопировать лимиты месяца ${monthTitle(current)} в ${monthTitle(next)}? Уже заданные в целевом месяце лимиты не изменятся.`,
+      'Скопировать',
+    );
+    if (!ok) return;
+    const result = await api.copyBudgetMonth(current, next);
+    invalidateAnalytics();
+    await renderBudget();
+    toast(
+      `Бюджет скопирован: ${result.category_limits_copied} лимитов категорий${result.total_copied ? ' и общий лимит' : ''}`,
+    );
+  } catch (err) {
+    toast(err instanceof Error ? err.message : 'Не удалось скопировать бюджет');
+  }
+}
 
 async function editCurrency(): Promise<void> {
   if (!store.settings) return;
@@ -463,6 +518,10 @@ function bindEvents(): void {
   $('#currencySetting').addEventListener('click', () => void editCurrency());
   $('#themeSetting').addEventListener('click', () => void editTheme());
   $('#notificationsSetting').addEventListener('change', (e) => void toggleNotifications(e));
+  $('#recurringSetting').addEventListener('click', () =>
+    recurringManagerDialog(() => void refreshAll()),
+  );
+  $('#pinSetting').addEventListener('click', () => void editPin());
   $('#exportData').addEventListener('click', () => void exportData());
   $('#importData').addEventListener('click', () => void importData());
   $('#backupData').addEventListener('click', () => void backupData());
@@ -472,6 +531,20 @@ function bindEvents(): void {
     setPage('transactions');
     ($('#transactionSearch') as HTMLInputElement).focus();
   });
+
+  // Цели накоплений: из настроек и с главной
+  $('#manageGoals').addEventListener('click', () =>
+    goalsManagerDialog(() => void renderHome()),
+  );
+  $('#homeGoals').addEventListener('click', () =>
+    goalsManagerDialog(() => void renderHome()),
+  );
+  $('#manageGoalsSetting').addEventListener('click', () =>
+    goalsManagerDialog(() => void renderHome()),
+  );
+
+  // Копия бюджета на следующий месяц
+  $('#copyBudgetNext').addEventListener('click', () => void copyBudgetToNextMonth());
 }
 
 // ---- Старт ----
@@ -488,6 +561,8 @@ async function start(): Promise<void> {
       return handler((args ?? {}) as Record<string, unknown>);
     });
   }
+  // PIN-блокировка: если PIN задан, интерфейс не показывается до ввода.
+  await maybeLock();
   try {
     const version = await api.appVersion();
     $('#appVersion').textContent = `Версия ${version}`;
@@ -510,8 +585,18 @@ async function start(): Promise<void> {
     return;
   }
 
+  // Повторяющиеся операции: создаем списания за наступившие даты
+  // (в приложении backend уже сделал это при старте — вызов ничего не добавит).
+  try {
+    const created = await api.applyRecurringNow();
+    if (created > 0) await loadCore();
+  } catch {
+    // не критично: backend мог уже применить правила
+  }
+
   // Отметка переключателя уведомлений из настроек
   ($('#notificationsSetting') as HTMLInputElement).checked = store.settings?.budget_notifications ?? true;
+  void updatePinRow();
 
   store.month = currentMonth();
   analyticsMonth = currentMonth();

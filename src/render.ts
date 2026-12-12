@@ -5,7 +5,8 @@
  * теперь приходят из backend.
  */
 
-import type { CategoryShare, PeriodTotals, Transaction, TrendPoint } from './services/api';
+import type { CategoryShare, Goal, PeriodTotals, Transaction, TrendPoint } from './services/api';
+import { api } from './services/api';
 import { ALL_TIME_FROM, ALL_TIME_TO, formatDate, money, percent, shortBucketLabel, signedMoney, todayIso } from './format';
 import { allTimeTotals, budgetFor, categoryBudgetsFor, sharesFor, store, totalsFor, trendFor, visibleCategories } from './store';
 import { $, $$, emptyState, escapeHtml, renderIcons } from './ui';
@@ -48,7 +49,40 @@ export async function renderHome(): Promise<void> {
   $('#recentTransactions').innerHTML = recent.length
     ? recent.map(transactionMarkup).join('')
     : emptyState('receipt', 'Операций пока нет');
+
+  await renderHomeGoals();
   renderIcons();
+}
+
+/** Цели накоплений на главной: до 3 целей с прогрессом. */
+export async function renderHomeGoals(): Promise<void> {
+  const goals = await api.listGoals();
+  const section = $('#homeGoalsSection');
+  if (!goals.length) {
+    section.classList.add('hidden');
+    return;
+  }
+  section.classList.remove('hidden');
+  $('#homeGoals').innerHTML = goals
+    .slice(0, 3)
+    .map(goalMarkup)
+    .join('');
+}
+
+/** Строка цели с прогрессом. */
+export function goalMarkup(g: Goal): string {
+  const progress = Math.min(100, g.percent);
+  const doneClass = g.done ? ' goal-done' : '';
+  const deadline = g.deadline ? ` · до ${formatDate(g.deadline)}` : '';
+  return `<article class="goal-row${doneClass}" data-id="${g.id}">
+    <span class="transaction-icon ${g.color}"><i data-lucide="${escapeHtml(g.icon)}"></i></span>
+    <div class="goal-info">
+      <b>${escapeHtml(g.name)}</b>
+      <small>${money(g.saved_rubles)} из ${money(g.target_rubles)}${deadline}</small>
+      <div class="progress-track"><i style="width:${progress.toFixed(1)}%"></i></div>
+    </div>
+    <strong class="goal-percent ${g.done ? 'positive' : ''}">${percent(g.percent, 0)}</strong>
+  </article>`;
 }
 
 /** conic-gradient пончика по долям категорий (цвета категорий из БД). */
@@ -103,14 +137,42 @@ export async function renderAnalytics(
   const comparePanel = $('.comparison-panel');
   if (comparePanel) {
     const max = Math.max(cmp.current_expense_minor, cmp.previous_expense_minor, 1);
-    const prevLabel = monthLabelShort(previousMonthOf(from));
-    const currLabel = monthLabelShort(month);
+    const prevLabel = compareLabel(cmp.previous_date_from, cmp.previous_date_to);
+    const currLabel = compareLabel(from, to);
       comparePanel.innerHTML = `
       <div class="compare-row"><span>${escapeHtml(prevLabel)}</span><div class="compare-track"><i style="width:${(cmp.previous_expense_minor / max) * 100}%"></i></div><b>${money(cmp.previous_expense_minor / 100)}</b></div>
       <div class="compare-row"><span>${escapeHtml(currLabel)}</span><div class="compare-track"><i class="current" style="width:${(cmp.current_expense_minor / max) * 100}%"></i></div><b>${money(cmp.current_expense_minor / 100)}</b></div>
       ${comparisonCaption(cmp)}`;
   }
   renderIcons();
+}
+
+/** Компактная подпись периода для строк сравнения: месяц/диапазон дат. */
+function compareLabel(from: string, to: string): string {
+  const fy = Number(from.slice(0, 4));
+  const fm = Number(from.slice(5, 7));
+  const ty = Number(to.slice(0, 4));
+  const tm = Number(to.slice(5, 7));
+  if (fy === ty && fm === tm && from.endsWith('-01') && isMonthEnd(to)) {
+    return monthName(fy, fm);
+  }
+  return `${shortDate(from)}–${shortDate(to)}`;
+}
+
+function isMonthEnd(dateIso: string): boolean {
+  const y = Number(dateIso.slice(0, 4));
+  const m = Number(dateIso.slice(5, 7));
+  const d = Number(dateIso.slice(8, 10));
+  return d === new Date(y, m, 0).getDate();
+}
+
+function monthName(year: number, month: number): string {
+  const name = new Date(year, month - 1, 15).toLocaleDateString('ru-RU', { month: 'long' });
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+function shortDate(dateIso: string): string {
+  return `${dateIso.slice(8, 10)}.${dateIso.slice(5, 7)}`;
 }
 
 function comparisonCaption(cmp: import('./services/api').PeriodComparison): string {
@@ -122,18 +184,6 @@ function comparisonCaption(cmp: import('./services/api').PeriodComparison): stri
   const icon = down ? 'trending-down' : 'trending-up';
   const word = down ? 'снизились' : 'выросли';
   return `<p class="${cls} small"><i data-lucide="${icon}"></i> Расходы ${word} на ${Math.abs(cmp.expense_change_percent).toFixed(1).replace('.', ',')}%</p>`;
-}
-
-function monthLabelShort(month: string): string {
-  const parts = month.split('-').map(Number);
-  const dt = new Date(parts[0]!, (parts[1] ?? 1) - 1, 15);
-  return dt.toLocaleDateString('ru-RU', { month: 'long' });
-}
-
-function previousMonthOf(from: string): string {
-  const parts = from.split('-').map(Number);
-  const total = parts[0]! * 12 + (parts[1]! - 1) - 1;
-  return `${Math.floor(total / 12)}-${String(((total % 12) + 12) % 12 + 1).padStart(2, '0')}`;
 }
 
 /** SVG-график доходов/расходов (тривиальные полилинии по точкам). */
@@ -206,6 +256,19 @@ export function renderTransactions(): void {
     if (q && !`${t.category_name} ${t.note}`.toLowerCase().includes(q)) return false;
     return true;
   });
+
+  // Итог по текущим фильтрам (как в платных приложениях: видно,
+  // сколько найдено и на какую сумму).
+  const totalsRow = $('#filterTotals');
+  const filtersActive = activeType !== 'all' || cat !== 'all' || q !== '';
+  if (filtersActive && list.length) {
+    const income = list.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount_minor, 0) / 100;
+    const expense = list.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount_minor, 0) / 100;
+    totalsRow.innerHTML = `Найдено: <b>${list.length}</b> · Доходы <b class="positive">${money(income)}</b> · Расходы <b class="negative">${money(expense)}</b>`;
+    totalsRow.classList.remove('hidden');
+  } else {
+    totalsRow.classList.add('hidden');
+  }
 
   const groups = new Map<string, Transaction[]>();
   for (const t of list) {

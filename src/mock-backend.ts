@@ -15,6 +15,7 @@ import type {
   Category,
   CategoryBudget,
   CategoryShare,
+  Frequency,
   ImportPreview,
   PeriodComparison,
   PeriodTotals,
@@ -46,12 +47,42 @@ interface MockTransaction {
   updated_at: string;
 }
 
+interface MockRecurring {
+  id: number;
+  type: TxType;
+  category_id: number;
+  amount_minor: number;
+  note: string;
+  frequency: Frequency;
+  start_date: string;
+  next_date: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockGoal {
+  id: number;
+  name: string;
+  target_minor: number;
+  saved_minor: number;
+  deadline: string | null;
+  note: string;
+  icon: string;
+  color: string;
+  created_at: string;
+  updated_at: string;
+}
+
 interface MockDb {
   categories: MockCategory[];
   transactions: MockTransaction[];
+  recurring: MockRecurring[];
+  goals: MockGoal[];
   budgets: Record<string, number>; // month -> total_limit_minor
   categoryBudgets: Record<string, number>; // "categoryId|month" -> amount
   settings: AppSettings;
+  pin: string | null;
   nextId: number;
 }
 
@@ -92,17 +123,29 @@ function defaultCategories(): MockCategory[] {
 function loadDb(): MockDb {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as MockDb;
+    if (raw) {
+      const db = JSON.parse(raw) as MockDb;
+      if (!Array.isArray(db.recurring)) db.recurring = [];
+      if (!Array.isArray(db.goals)) db.goals = [];
+      if (typeof db.pin !== 'string') db.pin = null;
+      // Старые версии хранили маленький nextId: новые записи
+      // не должны сталкиваться с id базовых категорий (1–16).
+      db.nextId = Math.max(db.nextId ?? 1, 1000);
+      return db;
+    }
   } catch {
     /* повреждённый кеш — создаём заново */
   }
   const db: MockDb = {
     categories: defaultCategories(),
     transactions: [],
+    recurring: [],
+    goals: [],
     budgets: {},
     categoryBudgets: {},
     settings: { currency: 'RUB', currency_symbol: '₽', theme: 'dark', budget_notifications: true },
-    nextId: 1,
+    pin: null,
+    nextId: 1000,
   };
   return db;
 }
@@ -124,6 +167,124 @@ function minorFromRubles(text: string): number {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function todayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(year, month, 0).getDate();
+}
+
+/** Сдвиг даты правила с якорным днём месяца/года (как в монета-core). */
+function advanceMockDate(date: string, frequency: Frequency, anchorDay: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  if (frequency === 'daily') {
+    const dt = new Date(y!, (m ?? 1) - 1, d! + 1);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  }
+  if (frequency === 'weekly') {
+    const dt = new Date(y!, (m ?? 1) - 1, d! + 7);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  }
+  if (frequency === 'monthly') {
+    let ny = y!;
+    let nm = (m ?? 1) + 1;
+    if (nm > 12) {
+      nm = 1;
+      ny += 1;
+    }
+    const wanted = Math.max(anchorDay, d!);
+    const day = Math.min(wanted, daysInMonth(ny, nm));
+    return `${ny}-${String(nm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  const ny = y! + 1;
+  const wanted = Math.max(anchorDay, d!);
+  const day = Math.min(wanted, daysInMonth(ny, m ?? 1));
+  return `${ny}-${String(m ?? 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function recurringDto(db: MockDb, r: MockRecurring): RecurringTransactionDto {
+  const cat = db.categories.find((c) => c.id === r.category_id);
+  return {
+    id: r.id,
+    type: r.type,
+    category_id: r.category_id,
+    category_name: cat?.name ?? '?',
+    icon: cat?.icon ?? 'ellipsis',
+    color: cat?.color ?? 'green',
+    amount_minor: r.amount_minor,
+    amount_rubles: r.amount_minor / 100,
+    note: r.note,
+    frequency: r.frequency,
+    start_date: r.start_date,
+    next_date: r.next_date,
+    is_active: r.is_active,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  };
+}
+
+interface RecurringTransactionDto {
+  id: number;
+  type: TxType;
+  category_id: number;
+  category_name: string;
+  icon: string;
+  color: string;
+  amount_minor: number;
+  amount_rubles: number;
+  note: string;
+  frequency: Frequency;
+  start_date: string;
+  next_date: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+function goalDto(g: MockGoal): GoalDto {
+  const target = g.target_minor;
+  const saved = g.saved_minor;
+  return {
+    id: g.id,
+    name: g.name,
+    target_minor: target,
+    saved_minor: saved,
+    left_minor: Math.max(0, target - saved),
+    deadline: g.deadline,
+    note: g.note,
+    icon: g.icon,
+    color: g.color,
+    percent: target > 0 ? (saved / target) * 100 : 0,
+    done: saved >= target,
+    target_rubles: target / 100,
+    saved_rubles: saved / 100,
+    left_rubles: Math.max(0, target - saved) / 100,
+    created_at: g.created_at,
+    updated_at: g.updated_at,
+  };
+}
+
+interface GoalDto {
+  id: number;
+  name: string;
+  target_minor: number;
+  saved_minor: number;
+  left_minor: number;
+  deadline: string | null;
+  note: string;
+  icon: string;
+  color: string;
+  percent: number;
+  done: boolean;
+  target_rubles: number;
+  saved_rubles: number;
+  left_rubles: number;
+  created_at: string;
+  updated_at: string;
 }
 
 function monthBounds(month: string): [string, string] {
@@ -224,7 +385,7 @@ export function createMockHandlers(): Record<string, Handler> {
   };
 
   const handlers: Record<string, Handler> = {
-    app_version: () => '1.1.0-mock',
+    app_version: () => '1.2.0-mock',
 
     get_settings: () => db.settings,
 
@@ -266,7 +427,11 @@ export function createMockHandlers(): Record<string, Handler> {
       const cat = db.categories.find((c) => c.id === id);
       if (!cat) throw new Error('Категория не найдена');
       const { name, icon, color } = input as { name: string; icon: string; color: string };
-      cat.name = name.trim();
+      const trimmed = name.trim();
+      if (db.categories.some((c) => c.id !== id && c.name.toLowerCase() === trimmed.toLowerCase() && c.type === cat.type)) {
+        throw new Error(`Категория «${trimmed}» уже существует (${cat.type})`);
+      }
+      cat.name = trimmed;
       cat.icon = icon;
       cat.color = color;
       saveDb(db);
@@ -282,20 +447,26 @@ export function createMockHandlers(): Record<string, Handler> {
     },
 
     delete_category_check: ({ id }) => {
-      const usage = db.transactions.filter((t) => t.category_id === id).length;
+      const txUsage = db.transactions.filter((t) => t.category_id === id).length;
+      const recurringUsage = db.recurring.filter((r) => r.category_id === id).length;
+      const usage = txUsage + recurringUsage;
       return { can_delete: usage === 0, usage_count: usage };
     },
 
     delete_category: ({ id, moveTo }) => {
       const cat = db.categories.find((c) => c.id === id);
       if (!cat) throw new Error('Категория не найдена');
-      const usage = db.transactions.filter((t) => t.category_id === id).length;
+      const usage = db.transactions.filter((t) => t.category_id === id).length +
+        db.recurring.filter((r) => r.category_id === id).length;
       if (usage > 0) {
-        if (moveTo == null) throw new Error(`На категорию «${cat.name}» ссылаются ${usage} операций. Выберите категорию для переноса.`);
+        if (moveTo == null) throw new Error(`На категорию «${cat.name}» ссылаются ${usage} записей (операции и повторяющиеся правила). Выберите категорию для переноса.`);
         const target = db.categories.find((c) => c.id === moveTo);
         if (!target || target.type !== cat.type) throw new Error('Переносить операции можно только в категорию того же типа');
         db.transactions.forEach((t) => {
           if (t.category_id === id) t.category_id = target.id;
+        });
+        db.recurring.forEach((r) => {
+          if (r.category_id === id) r.category_id = target.id;
         });
       }
       db.categories = db.categories.filter((c) => c.id !== id);
@@ -406,12 +577,14 @@ export function createMockHandlers(): Record<string, Handler> {
       inRange.forEach((t) => {
         let key = t.date;
         if (grouping === 'week') {
+          // ISO-неделя: год недели и номер, как strftime('%G-W%V') в SQLite.
           const dt = new Date(`${t.date}T12:00:00`);
-          const monday = new Date(dt);
-          monday.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
-          const iso = monday.toISOString().slice(0, 10);
-          key = `${t.date.slice(0, 4)}-W${String(Math.ceil(dayOfYear(monday) / 7)).padStart(2, '0')}`;
-          void iso;
+          const weekday = (dt.getDay() + 6) % 7; // понедельник = 0
+          const thursday = new Date(dt);
+          thursday.setDate(dt.getDate() - weekday + 3);
+          const yearStart = new Date(thursday.getFullYear(), 0, 1);
+          const week = Math.floor((thursday.getTime() - yearStart.getTime()) / 86_400_000 / 7) + 1;
+          key = `${thursday.getFullYear()}-W${String(week).padStart(2, '0')}`;
         } else if (grouping === 'month') {
           key = t.date.slice(0, 7);
         }
@@ -432,13 +605,29 @@ export function createMockHandlers(): Record<string, Handler> {
       const from = String(dateFrom);
       const to = String(dateTo);
       const current = computeTotals(from, to);
-      // предыдущий период: сдвиг на длину окна
-      const fromD = new Date(`${from}T12:00:00`);
-      const toD = new Date(`${to}T12:00:00`);
-      const length = Math.round((toD.getTime() - fromD.getTime()) / 86_400_000) + 1;
-      const prevFrom = new Date(fromD.getTime() - length * 86_400_000);
-      const prevTo = new Date(toD.getTime() - length * 86_400_000);
-      const previous = computeTotals(prevFrom.toISOString().slice(0, 10), prevTo.toISOString().slice(0, 10));
+      // Предыдущий период: для календарного месяца — предыдущий месяц,
+      // иначе окно той же длины перед началом (как в монета-core).
+      let prevFrom: string;
+      let prevTo: string;
+      const [fy, fm, fd] = from.split('-').map(Number);
+      const [ty, tm, td] = to.split('-').map(Number);
+      const isMonthAligned = fd === 1 && td === daysInMonth(ty!, tm!);
+      if (isMonthAligned) {
+        const total = fy! * 12 + (fm! - 1) - 1;
+        const py = Math.floor(total / 12);
+        const pm = ((total % 12) + 12) % 12 + 1;
+        prevFrom = `${py}-${String(pm).padStart(2, '0')}-01`;
+        prevTo = `${py}-${String(pm).padStart(2, '0')}-${daysInMonth(py, pm)}`;
+      } else {
+        const fromD = new Date(`${from}T12:00:00`);
+        const toD = new Date(`${to}T12:00:00`);
+        const length = Math.round((toD.getTime() - fromD.getTime()) / 86_400_000) + 1;
+        const prevFromD = new Date(fromD.getTime() - length * 86_400_000);
+        const prevToD = new Date(toD.getTime() - length * 86_400_000);
+        prevFrom = prevFromD.toISOString().slice(0, 10);
+        prevTo = prevToD.toISOString().slice(0, 10);
+      }
+      const previous = computeTotals(prevFrom, prevTo);
       const change = (old: number, cur: number): number | null =>
         old === 0 ? null : ((cur - old) / old) * 100;
       const result: PeriodComparison = {
@@ -448,6 +637,8 @@ export function createMockHandlers(): Record<string, Handler> {
         current_income_minor: current.income_minor,
         previous_income_minor: previous.income_minor,
         income_change_percent: change(previous.income_minor, current.income_minor),
+        previous_date_from: prevFrom,
+        previous_date_to: prevTo,
       };
       return result;
     },
@@ -476,6 +667,240 @@ export function createMockHandlers(): Record<string, Handler> {
       return computeCategoryBudgets(m);
     },
 
+    // ---------- Повторяющиеся операции (мок) ----------
+
+    list_recurring: () => db.recurring.map((r) => recurringDto(db, r)),
+
+    create_recurring: ({ input }) => {
+      const inp = input as {
+        type: TxType; category_id: number; amount_rubles: string;
+        note: string; frequency: Frequency; start_date: string;
+      };
+      const amount = minorFromRubles(inp.amount_rubles);
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.start_date)) throw new Error('Некорректная дата');
+      const created: MockRecurring = {
+        id: ++db.nextId,
+        type: inp.type,
+        category_id: inp.category_id,
+        amount_minor: amount,
+        note: inp.note.trim(),
+        frequency: inp.frequency,
+        start_date: inp.start_date,
+        next_date: inp.start_date,
+        is_active: true,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.recurring.push(created);
+      saveDb(db);
+      return recurringDto(db, created);
+    },
+
+    update_recurring: ({ id, input }) => {
+      const rule = db.recurring.find((r) => r.id === id);
+      if (!rule) throw new Error('Правило не найдено');
+      const inp = input as {
+        type: TxType; category_id: number; amount_rubles: string;
+        note: string; frequency: Frequency; start_date: string;
+      };
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
+      Object.assign(rule, {
+        type: inp.type,
+        category_id: inp.category_id,
+        amount_minor: minorFromRubles(inp.amount_rubles),
+        note: inp.note.trim(),
+        frequency: inp.frequency,
+        start_date: inp.start_date,
+        next_date: inp.start_date,
+        updated_at: nowIso(),
+      });
+      saveDb(db);
+      return recurringDto(db, rule);
+    },
+
+    set_recurring_active: ({ id, active }) => {
+      const rule = db.recurring.find((r) => r.id === id);
+      if (!rule) throw new Error('Правило не найдено');
+      rule.is_active = Boolean(active);
+      if (active) {
+        // Пропуск пропущенных дат: следующее списание в будущем.
+        const today = todayIso();
+        const anchor = Number(rule.start_date.slice(8, 10));
+        while (rule.next_date <= today) {
+          rule.next_date = advanceMockDate(rule.next_date, rule.frequency, anchor);
+        }
+      }
+      rule.updated_at = nowIso();
+      saveDb(db);
+      return recurringDto(db, rule);
+    },
+
+    delete_recurring: ({ id }) => {
+      const before = db.recurring.length;
+      db.recurring = db.recurring.filter((r) => r.id !== id);
+      saveDb(db);
+      return db.recurring.length < before;
+    },
+
+    apply_recurring_now: () => {
+      const today = todayIso();
+      let created = 0;
+      for (const rule of db.recurring) {
+        if (!rule.is_active) continue;
+        const anchor = Number(rule.start_date.slice(8, 10));
+        while (rule.next_date <= today) {
+          db.transactions.push({
+            id: ++db.nextId,
+            type: rule.type,
+            category_id: rule.category_id,
+            amount_minor: rule.amount_minor,
+            date: rule.next_date,
+            note: rule.note,
+            created_at: nowIso(),
+            updated_at: nowIso(),
+          });
+          created += 1;
+          rule.next_date = advanceMockDate(rule.next_date, rule.frequency, anchor);
+        }
+      }
+      saveDb(db);
+      return created;
+    },
+
+    // ---------- Цели накоплений (мок) ----------
+
+    list_goals: () => db.goals.map(goalDto),
+
+    create_goal: ({ input }) => {
+      const inp = input as {
+        name: string; target_rubles: string; deadline: string | null;
+        note: string; icon: string; color: string;
+      };
+      const name = inp.name.trim();
+      if (!name) throw new Error('Введите название цели');
+      const target = minorFromRubles(inp.target_rubles);
+      const created: MockGoal = {
+        id: ++db.nextId,
+        name,
+        target_minor: target,
+        saved_minor: 0,
+        deadline: inp.deadline || null,
+        note: inp.note ?? '',
+        icon: inp.icon,
+        color: inp.color,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.goals.push(created);
+      saveDb(db);
+      return goalDto(created);
+    },
+
+    update_goal: ({ id, input }) => {
+      const goal = db.goals.find((g) => g.id === id);
+      if (!goal) throw new Error('Цель не найдена');
+      const inp = input as {
+        name: string; target_rubles: string; deadline: string | null;
+        note: string; icon: string; color: string;
+      };
+      goal.name = inp.name.trim();
+      goal.target_minor = minorFromRubles(inp.target_rubles);
+      goal.deadline = inp.deadline || null;
+      goal.note = inp.note ?? '';
+      goal.icon = inp.icon;
+      goal.color = inp.color;
+      goal.updated_at = nowIso();
+      saveDb(db);
+      return goalDto(goal);
+    },
+
+    delete_goal: ({ id }) => {
+      const before = db.goals.length;
+      db.goals = db.goals.filter((g) => g.id !== id);
+      saveDb(db);
+      return db.goals.length < before;
+    },
+
+    deposit_goal: ({ id, amountRubles }) => {
+      const goal = db.goals.find((g) => g.id === id);
+      if (!goal) throw new Error('Цель не найдена');
+      goal.saved_minor += minorFromRubles(String(amountRubles));
+      goal.updated_at = nowIso();
+      saveDb(db);
+      return goalDto(goal);
+    },
+
+    withdraw_goal: ({ id, amountRubles }) => {
+      const goal = db.goals.find((g) => g.id === id);
+      if (!goal) throw new Error('Цель не найдена');
+      const amount = minorFromRubles(String(amountRubles));
+      if (amount > goal.saved_minor) {
+        throw new Error(`Нельзя снять больше накопленного: в цели ${(goal.saved_minor / 100).toFixed(2)} ₽`);
+      }
+      goal.saved_minor -= amount;
+      goal.updated_at = nowIso();
+      saveDb(db);
+      return goalDto(goal);
+    },
+
+    // ---------- Копия бюджета (мок) ----------
+
+    copy_budget_month: ({ fromMonth, toMonth }) => {
+      const from = String(fromMonth);
+      const to = String(toMonth);
+      if (from === to) throw new Error('Нельзя копировать бюджет того же месяца');
+      const hasTotal = db.budgets[from] !== undefined;
+      const sourceLimits = Object.entries(db.categoryBudgets).filter(([key]) => key.split('|')[1] === from);
+      if (!hasTotal && sourceLimits.length === 0) throw new Error('В месяце-источнике нет ни одного лимита');
+      let totalCopied = false;
+      if (hasTotal && db.budgets[to] === undefined) {
+        db.budgets[to] = db.budgets[from]!;
+        totalCopied = true;
+      }
+      let copied = 0;
+      for (const [key, amount] of sourceLimits) {
+        const catId = key.split('|')[0]!;
+        const targetKey = `${catId}|${to}`;
+        if (db.categoryBudgets[targetKey] === undefined) {
+          db.categoryBudgets[targetKey] = amount;
+          copied += 1;
+        }
+      }
+      saveDb(db);
+      return { total_copied: totalCopied, category_limits_copied: copied };
+    },
+
+    // ---------- PIN-код (мок) ----------
+
+    pin_status: () => db.pin !== null,
+
+    pin_set: ({ newPin, current }) => {
+      const pin = String(newPin ?? '');
+      if (!/^\d{4,6}$/.test(pin)) throw new Error('PIN-код должен состоять из 4-6 цифр');
+      if (db.pin !== null) {
+        if (current == null) throw new Error('PIN уже установлен: введите текущий PIN-код');
+        if (String(current) !== db.pin) throw new Error('Текущий PIN-код неверен');
+      }
+      db.pin = pin;
+      saveDb(db);
+      return null;
+    },
+
+    pin_verify: ({ pin }) => db.pin !== null && String(pin) === db.pin,
+
+    pin_remove: ({ current }) => {
+      if (db.pin === null) throw new Error('PIN-код не установлен');
+      if (String(current) !== db.pin) throw new Error('Текущий PIN-код неверен');
+      db.pin = null;
+      saveDb(db);
+      return null;
+    },
+
     export_csv: () => {
       throw new Error('В браузерном демо экспорт в файл недоступен — запустите приложение');
     },
@@ -498,9 +923,4 @@ export function createMockHandlers(): Record<string, Handler> {
   // до них не доходят.
   void ({} as ImportPreview);
   return handlers;
-}
-
-function dayOfYear(d: Date): number {
-  const start = new Date(d.getFullYear(), 0, 1);
-  return Math.floor((d.getTime() - start.getTime()) / 86_400_000) + 1;
 }

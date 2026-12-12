@@ -29,6 +29,12 @@ export function formatDate(dateIso: string): string {
   return dt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 }
 
+/** «10 декабря 2026» — полная дата с годом. */
+export function formatDateFull(dateIso: string): string {
+  const dt = new Date(`${dateIso}T12:00:00`);
+  return dt.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
 /** «Декабрь 2026» — месяц из YYYY-MM. */
 export function monthTitle(month: string): string {
   const parts = month.split('-');
@@ -126,7 +132,7 @@ function isoOf(d: Date): string {
 /** Короткая подпись для оси X графика. */
 export function shortBucketLabel(bucket: string): string {
   if (bucket.length === 10) return formatDate(bucket); // день
-  if (bucket.includes('W')) return bucket.replace('2026-W', 'W'); // неделя ISO
+  if (bucket.includes('W')) return bucket.replace(/^\d{4}-W/, 'W'); // неделя ISO любого года
   const parts = bucket.split('-');
   const dt = new Date(Number(parts[0]), Number(parts[1] ?? 1) - 1, 15);
   return dt.toLocaleDateString('ru-RU', { month: 'short' });

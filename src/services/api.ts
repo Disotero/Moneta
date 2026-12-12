@@ -91,6 +91,8 @@ export interface PeriodComparison {
   current_income_minor: number;
   previous_income_minor: number;
   income_change_percent: number | null;
+  previous_date_from: string;
+  previous_date_to: string;
 }
 
 export interface BudgetOverview {
@@ -124,6 +126,72 @@ export interface AppSettings {
   currency_symbol: string;
   theme: string;
   budget_notifications: boolean;
+}
+
+// ---- Повторяющиеся операции ----
+
+export type Frequency = 'daily' | 'weekly' | 'monthly' | 'yearly';
+
+export interface RecurringTransaction {
+  id: number;
+  type: TxType;
+  category_id: number;
+  category_name: string;
+  icon: string;
+  color: string;
+  amount_minor: number;
+  amount_rubles: number;
+  note: string;
+  frequency: Frequency;
+  start_date: string;
+  next_date: string;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RecurringInput {
+  type: TxType;
+  category_id: number;
+  amount_rubles: string;
+  note: string;
+  frequency: Frequency;
+  start_date: string;
+}
+
+// ---- Цели накоплений ----
+
+export interface Goal {
+  id: number;
+  name: string;
+  target_minor: number;
+  saved_minor: number;
+  left_minor: number;
+  deadline: string | null;
+  note: string;
+  icon: string;
+  color: string;
+  percent: number;
+  done: boolean;
+  target_rubles: number;
+  saved_rubles: number;
+  left_rubles: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GoalInput {
+  name: string;
+  target_rubles: string;
+  deadline: string | null;
+  note: string;
+  icon: string;
+  color: string;
+}
+
+export interface BudgetCopyResult {
+  total_copied: boolean;
+  category_limits_copied: number;
 }
 
 export interface ImportPreview {
@@ -239,6 +307,63 @@ export const api = {
   setCategoryBudgetLimit(month: string, categoryId: number, amountRubles: string): Promise<CategoryBudget[]> {
     return call('set_category_budget_limit', { month, categoryId, amountRubles });
   },
+  copyBudgetMonth(fromMonth: string, toMonth: string): Promise<BudgetCopyResult> {
+    return call('copy_budget_month', { fromMonth, toMonth });
+  },
+
+  // Повторяющиеся операции
+  listRecurring(): Promise<RecurringTransaction[]> {
+    return call('list_recurring');
+  },
+  createRecurring(input: RecurringInput): Promise<RecurringTransaction> {
+    return call('create_recurring', { input });
+  },
+  updateRecurring(id: number, input: RecurringInput): Promise<RecurringTransaction> {
+    return call('update_recurring', { id, input });
+  },
+  setRecurringActive(id: number, active: boolean): Promise<RecurringTransaction> {
+    return call('set_recurring_active', { id, active });
+  },
+  deleteRecurring(id: number): Promise<boolean> {
+    return call('delete_recurring', { id });
+  },
+  applyRecurringNow(): Promise<number> {
+    return call('apply_recurring_now');
+  },
+
+  // Цели накоплений
+  listGoals(): Promise<Goal[]> {
+    return call('list_goals');
+  },
+  createGoal(input: GoalInput): Promise<Goal> {
+    return call('create_goal', { input });
+  },
+  updateGoal(id: number, input: GoalInput): Promise<Goal> {
+    return call('update_goal', { id, input });
+  },
+  deleteGoal(id: number): Promise<boolean> {
+    return call('delete_goal', { id });
+  },
+  depositGoal(id: number, amountRubles: string): Promise<Goal> {
+    return call('deposit_goal', { id, amountRubles });
+  },
+  withdrawGoal(id: number, amountRubles: string): Promise<Goal> {
+    return call('withdraw_goal', { id, amountRubles });
+  },
+
+  // PIN-код
+  pinStatus(): Promise<boolean> {
+    return call('pin_status');
+  },
+  pinSet(newPin: string, current?: string | null): Promise<void> {
+    return call('pin_set', { newPin, current: current ?? null });
+  },
+  pinVerify(pin: string): Promise<boolean> {
+    return call('pin_verify', { pin });
+  },
+  pinRemove(current: string): Promise<void> {
+    return call('pin_remove', { current });
+  },
 
   // Настройки
   getSettings(): Promise<AppSettings> {
@@ -249,8 +374,8 @@ export const api = {
   },
 
   // CSV и бэкапы
-  exportCsv(path: string): Promise<number> {
-    return call('export_csv', { path });
+  exportCsv(path: string, dateFrom?: string | null, dateTo?: string | null): Promise<number> {
+    return call('export_csv', { path, dateFrom: dateFrom ?? null, dateTo: dateTo ?? null });
   },
   importCsvPreview(path: string): Promise<ImportPreview> {
     return call('import_csv_preview', { path });

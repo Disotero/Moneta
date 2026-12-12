@@ -180,7 +180,7 @@ pub fn delete_with_move(conn: &Connection, id: i64, move_to: Option<i64>) -> Mon
             Some(target_id) => target_id,
             None => {
                 return Err(MonetaError::msg(format!(
-                    "На категорию «{}» ссылаются {} операций. Выберите категорию для переноса.",
+                    "На категорию «{}» ссылаются {} записей (операции и повторяющиеся правила). Выберите категорию для переноса.",
                     existing.name, usage
                 )));
             }

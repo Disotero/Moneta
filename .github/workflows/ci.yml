@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  core:
+    name: Ядро moneta-core (тесты + смоук)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Тесты moneta-core
+        run: cargo test -p moneta-core
+      - name: Смоук-сценарии (18/18)
+        run: cargo run -p moneta-core --example smoke
+      - name: Clippy
+        run: cargo clippy -p moneta-core --all-targets -- -D warnings
+      - name: Форматирование
+        run: cargo fmt -p moneta-core --check
+
+  frontend:
+    name: Фронтенд (typecheck + сборка)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Установка зависимостей
+        run: npm ci
+      - name: Проверка типов
+        run: npx tsc --noEmit
+      - name: Сборка
+        run: npx vite build

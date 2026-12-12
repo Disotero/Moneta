@@ -198,6 +198,7 @@ export interface ImportPreview {
   valid_rows: {
     tx_type: TxType;
     category_name: string;
+    amount_minor: number;
     amount_rubles: number;
     date: string;
     note: string;

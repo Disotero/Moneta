@@ -221,7 +221,10 @@ export function manageCategoriesDialog(onChanged: () => void): void {
     try {
       const check = await api.deleteCategoryCheck(category.id);
       if (!check.can_delete) {
-        const result = await moveTransactionsDialog(category, check.usage_count, visibleCategories(category.type));
+        // Переносить можно и в скрытые категории: иначе при полностью скрытых
+        // «собратьях» диалог предлагал бы пустой список и гарантированно падал.
+        const sameType = store.categories.filter((c) => c.type === category.type);
+        const result = await moveTransactionsDialog(category, check.usage_count, sameType);
         if (!result) return;
         await api.deleteCategory(category.id, result.moveTo);
       } else {
@@ -249,7 +252,13 @@ export function categoryEditor(
   existing: Category | null,
 ): Promise<boolean> {
   return new Promise((resolve) => {
-    const icons = ['shopping-cart', 'coffee', 'car-front', 'house', 'shopping-bag', 'heart-pulse', 'gamepad-2', 'ellipsis', 'briefcase-business', 'laptop', 'gift', 'wallet', 'tag'];
+    const baseIcons = ['shopping-cart', 'coffee', 'car-front', 'house', 'shopping-bag', 'heart-pulse', 'gamepad-2', 'ellipsis', 'briefcase-business', 'laptop', 'gift', 'wallet', 'tag'];
+    // Текущая иконка категории может не входить в базовый список (например,
+    // «lightbulb» или «building-2» из сидов) — добавляем её в начало, чтобы
+    // пользователь видел действительное значение, а не «ничего не выбрано».
+    const icons = existing && existing.icon && !baseIcons.includes(existing.icon)
+      ? [existing.icon, ...baseIcons]
+      : baseIcons;
     const colors = ['green', 'blue', 'purple', 'orange', 'red'];
     const handle = openPanelModal(
       existing ? 'Изменение категории' : 'Новая категория',

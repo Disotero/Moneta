@@ -134,6 +134,9 @@ export async function renderAnalytics(
   // Сравнение с предыдущим периодом
   const { compareFor } = await import('./store');
   const cmp = await compareFor(from, to);
+  // Заголовок блока обязан называть реальный предыдущий период.
+  const titleEl = document.getElementById('comparisonTitle');
+  if (titleEl) titleEl.textContent = comparisonTitle(period);
   const comparePanel = $('.comparison-panel');
   if (comparePanel) {
     const max = Math.max(cmp.current_expense_minor, cmp.previous_expense_minor, 1);
@@ -145,6 +148,20 @@ export async function renderAnalytics(
       ${comparisonCaption(cmp)}`;
   }
   renderIcons();
+}
+
+/** Заголовок блока сравнения в зависимости от периода. */
+function comparisonTitle(period: 'week' | 'month' | 'quarter' | 'year'): string {
+  switch (period) {
+    case 'week':
+      return 'Сравнение с прошлой неделей';
+    case 'quarter':
+      return 'Сравнение с прошлым кварталом';
+    case 'year':
+      return 'Сравнение с прошлым годом';
+    case 'month':
+      return 'Сравнение с прошлым месяцем';
+  }
 }
 
 /** Компактная подпись периода для строк сравнения: месяц/диапазон дат. */
@@ -337,14 +354,20 @@ export async function renderBudget(): Promise<void> {
 /** Заполнение категорий в модальном окне операции. */
 export function renderCategoryPicker(selectedType: 'income' | 'expense', selectedCategory: number | null): number | null {
   const list = visibleCategories(selectedType);
+  // Категория редактируемой операции могла быть скрыта; показываем её отдельной
+  // опцией, чтобы сохранение правки не подменяло категорию молча.
+  const hidden = selectedCategory != null && !list.some((c) => c.id === selectedCategory)
+    ? store.categories.find((c) => c.id === selectedCategory && c.type === selectedType)
+    : undefined;
+  const shown = hidden ? [hidden, ...list] : list;
   const box = $('#categoryPicker');
-  if (!list.length) {
+  if (!shown.length) {
     box.innerHTML = `<div class="empty-state" style="grid-column:1/-1"><i data-lucide="tags"></i>Категорий нет — создайте в настройках</div>`;
     renderIcons();
     return null;
   }
-  const selected = list.some((c) => c.id === selectedCategory) ? selectedCategory : list[0]!.id;
-  box.innerHTML = list
+  const selected = shown.some((c) => c.id === selectedCategory) ? selectedCategory : shown[0]!.id;
+  box.innerHTML = shown
     .map(
       (c) => `<button type="button" class="category-option ${c.id === selected ? 'selected' : ''}" data-category="${c.id}">
         <i data-lucide="${escapeHtml(c.icon)}"></i><span>${escapeHtml(c.name)}</span>

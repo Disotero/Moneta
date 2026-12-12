@@ -5,6 +5,7 @@
 //! `date;type;category;amount;note`, суммы с запятой или точкой.
 //! Экспорт пишет BOM UTF-8, чтобы Excel корректно открывал файл.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -40,6 +41,10 @@ pub struct ImportPreview {
 pub struct ValidRowDto {
     pub tx_type: String,
     pub category_name: String,
+    /// Точная сумма в копейках — используется при записи, чтобы не
+    /// гонять деньги через float при повторном применении импорта.
+    pub amount_minor: i64,
+    /// Сумма в рублях для показа в отчёте превью.
     pub amount_rubles: f64,
     pub date: String,
     pub note: String,
@@ -208,6 +213,7 @@ pub fn preview_import(conn: &Connection, path: &Path) -> MonetaResult<ImportPrev
                 valid_rows.push(ValidRowDto {
                     tx_type: row.tx_type.clone(),
                     category_name: row.category_name.clone(),
+                    amount_minor: row.amount_minor,
                     amount_rubles: row.amount_minor as f64 / 100.0,
                     date: row.date.clone(),
                     note: row.note.clone(),
@@ -321,36 +327,67 @@ pub fn apply_import(
 
     conn.execute_batch("BEGIN")?;
     let result = (|| -> MonetaResult<ImportResult> {
-        // Заголовок, чтобы повторный парсинг apply не зависел от frontend.
+        let mut created = 0usize;
         for cat in new_categories {
             let icon = default_icon_for(&cat.cat_type);
-            conn.execute(
+            let inserted = conn.execute(
                 "INSERT OR IGNORE INTO categories (name, type, icon, color, is_default, sort_order) \
                  VALUES (?1, ?2, ?3, 'green', 0, 999)",
                 params![cat.name, cat.cat_type, icon],
             )?;
+            created += inserted;
+        }
+
+        // Категории сопоставляем без учёта регистра: превью тоже не различает
+        // регистр, а имена в базе и CSV могут отличаться написанием. Раньше
+        // вставка шла через `WHERE c.name = ?` с точным регистром, и при
+        // несовпадении строка молча терялась, хотя отчёт говорил «импортировано».
+        let mut category_ids: HashMap<(String, String), i64> = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT id, name, type FROM categories")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, name, cat_type) = row?;
+                category_ids
+                    .entry((name.to_lowercase(), cat_type))
+                    .or_insert(id);
+            }
         }
 
         let mut stmt = conn.prepare(
             "INSERT INTO transactions (type, category_id, amount_minor, transaction_date, note) \
-             SELECT ?1, c.id, ?2, ?3, ?4 FROM categories c WHERE c.name = ?5 AND c.type = ?1",
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         let mut imported = 0usize;
         for row in rows {
-            let amount_text = format!("{:.2}", row.amount_rubles);
-            let amount_minor = parse_amount(&amount_text)?;
+            let key = (row.category_name.to_lowercase(), row.tx_type.clone());
+            let category_id = match category_ids.get(&key) {
+                Some(id) => *id,
+                None => {
+                    return Err(MonetaError::msg(format!(
+                        "Категория «{}» не найдена — операция от {} не записана",
+                        row.category_name, row.date
+                    )));
+                }
+            };
             stmt.execute(params![
                 row.tx_type,
-                amount_minor,
+                category_id,
+                row.amount_minor,
                 row.date,
-                row.note,
-                row.category_name
+                row.note
             ])?;
             imported += 1;
         }
         Ok(ImportResult {
             imported,
-            created_categories: new_categories.len(),
+            created_categories: created,
         })
     })();
     match result {
@@ -492,6 +529,48 @@ mod tests {
         std::fs::write(&path, [0xFF, 0xFE, 0x00, 0x01]).unwrap();
         let conn = open_in_memory().unwrap();
         assert!(preview_import(&conn, &path).is_err());
+    }
+
+    #[test]
+    fn import_matches_category_case_insensitive() {
+        let conn = open_in_memory().unwrap();
+        // Пользователь переименовал категорию в строчное написание, а CSV
+        // приходит с заглавной буквы — строка не должна теряться.
+        conn.execute(
+            "UPDATE categories SET name = 'продукты' \
+             WHERE name = 'Продукты' AND type = 'expense'",
+            [],
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let csv = "date;type;category;amount;note\n2026-12-05;expense;Продукты;1500;хлеб\n";
+        let path = write_csv(&dir, "case.csv", csv);
+        let preview = preview_import(&conn, &path).unwrap();
+        assert_eq!(preview.valid_rows.len(), 1);
+        assert!(preview.new_categories.is_empty());
+        let result = apply_import(&conn, &preview.valid_rows, &preview.new_categories).unwrap();
+        assert_eq!(result.imported, 1);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1, "строка импорта не должна теряться молча");
+    }
+
+    #[test]
+    fn import_amount_stays_exact() {
+        // Копейки не проходят через float при повторном применении превью.
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let csv = "date;type;category;amount;note\n2026-12-05;expense;Продукты;99999999,99;\n";
+        let path = write_csv(&dir, "exact.csv", csv);
+        let preview = preview_import(&conn, &path).unwrap();
+        assert_eq!(preview.valid_rows[0].amount_minor, 9_999_999_999);
+        let result = apply_import(&conn, &preview.valid_rows, &preview.new_categories).unwrap();
+        assert_eq!(result.imported, 1);
+        let minor: i64 = conn
+            .query_row("SELECT amount_minor FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(minor, 9_999_999_999);
     }
 
     #[test]

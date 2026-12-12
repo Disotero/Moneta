@@ -1,6 +1,7 @@
 # Moneta — личные финансы (Tauri + Rust + SQLite)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/Disotero/Moneta/actions/workflows/ci.yml/badge.svg)](https://github.com/Disotero/Moneta/actions/workflows/ci.yml)
 
 Компактное настольное приложение для учёта личных финансов в вертикальном
 окне 9:15 (~540×900). Исходная вёрстка прототипа сохранена; демонстрационные
@@ -27,6 +28,7 @@
 
 ```
 moneta/
+├── .github/workflows/ci.yml     # CI: cargo test + смоук + clippy + fmt + tsc + vite
 ├── index.html                  # вёрстка прототипа (CDN заменены на локальные модули)
 ├── src/                        # frontend
 │   ├── main.ts                 # точка входа: транспорт, обработчики, сценарии
@@ -152,7 +154,7 @@ Release-профиль включает LTO и strip — бинарник ком
 
 ## Тесты и проверки (фактические результаты)
 
-- `cargo test -p moneta-core` — **50 passed, 0 failed**.
+- `cargo test -p moneta-core` — **52 passed, 0 failed**.
 - `cargo run -p moneta-core --example smoke` — **18/18 сценариев**
   (первый запуск, доход, расход, правка, фильтры/поиск, аналитика, бюджет,
   настройки, экспорт, импорт с ошибками, бэкап/восстановление, удаление,
@@ -161,6 +163,8 @@ Release-профиль включает LTO и strip — бинарник ком
 - `cargo clippy -p moneta-core --all-targets` — без предупреждений.
 - `cargo fmt -p moneta-core --check` — OK.
 - `tsc --noEmit` — 0 ошибок; `vite build` — успешно.
+- CI (GitHub Actions) — те же проверки на каждый push/PR: см.
+  [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 - E2E интерфейса в браузере (мок-backend): добавление/редактирование/
   удаление операций, фильтры с итогами, поиск, лимиты бюджета, создание
   и удаление категорий, смена месяца, повторяющиеся операции (создание

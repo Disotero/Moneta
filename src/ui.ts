@@ -36,12 +36,36 @@ export function loadingState(text = 'Загрузка…'): string {
   return `<div class="empty-state"><i data-lucide="loader-circle"></i>${escapeHtml(text)}</div>`;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void | Promise<void>;
+}
+
 /** Тост поверх экрана (элемент уже есть в index.html). */
-export function toast(message: string): void {
+export function toast(message: string, durationMs = 2400): void {
   const el = $('#toast') as HTMLElement;
-  el.textContent = message;
+  el.innerHTML = escapeHtml(message);
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => el.classList.remove('show'), 2400);
+  toastTimer = window.setTimeout(() => el.classList.remove('show'), durationMs);
+}
+
+/**
+ * Тост с кнопкой действия — например «Отменить» после удаления.
+ * Живёт дольше обычного (5 секунд), кнопка вызывает действие
+ * и закрывает тост.
+ */
+export function toastWithAction(message: string, action: ToastAction, durationMs = 5000): void {
+  const el = $('#toast') as HTMLElement;
+  el.innerHTML = `<span>${escapeHtml(message)}</span><button class="toast-action" type="button">${escapeHtml(action.label)}</button>`;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  const close = () => el.classList.remove('show');
+  el.querySelector('.toast-action')?.addEventListener('click', () => {
+    clearTimeout(toastTimer);
+    close();
+    void action.onClick();
+  });
+  toastTimer = window.setTimeout(close, durationMs);
 }
 let toastTimer = 0;

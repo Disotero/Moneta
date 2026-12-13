@@ -35,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "цели накоплений",
         "копия бюджета на следующий месяц",
         "PIN-код блокировки",
+        "счета и переводы",
     ];
     let mut step_no = 0;
     let mut passed = 0;
@@ -80,6 +81,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             amount_rubles: "75000".into(),
             date: "2026-12-05".into(),
             note: "аванс".into(),
+
+            account_id: None,
         },
     )?;
     assert_eq!(income.amount_minor, 7_500_000);
@@ -95,6 +98,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             amount_rubles: "1250.50".into(),
             date: "2026-12-10".into(),
             note: "магазин".into(),
+
+            account_id: None,
         },
     )?;
     let e2 = transactions::create(
@@ -105,6 +110,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             amount_rubles: "850".into(),
             date: "2026-12-08".into(),
             note: "обед".into(),
+
+            account_id: None,
         },
     )?;
     transactions::create(
@@ -115,6 +122,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             amount_rubles: "120,30".into(),
             date: "2026-12-08".into(),
             note: "".into(),
+
+            account_id: None,
         },
     )?;
     passed += 1;
@@ -130,6 +139,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             amount_rubles: "900".into(),
             date: "2026-12-09".into(),
             note: "обед изменён".into(),
+
+            account_id: None,
         },
     )?;
     assert_eq!(edited.amount_minor, 90_000);
@@ -237,6 +248,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             amount_rubles: "100".into(),
             date: "2026-12-11".into(),
             note: "временная".into(),
+
+            account_id: None,
         },
     )?;
     let report = moneta_core::backup::restore_from(&db_path, &backup_path)?;
@@ -308,6 +321,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             note: "подписка".into(),
             frequency: "monthly".into(),
             start_date: "2026-11-01".into(),
+
+            account_id: None,
         },
     )?;
     let created = recurring::materialize_due(&conn2, "2026-12-31")?;
@@ -370,6 +385,89 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(check.usage_count >= 1);
     passed += 1;
 
-    println!("SMOKE OK: {}/{} шагов пройдено", passed, 18);
+    // 19. Счета и переводы
+    step!();
+    use moneta_core::accounts;
+    let accounts_list = accounts::list(&conn2, false)?;
+    assert_eq!(accounts_list.len(), 2, "должно быть 2 счёта по умолчанию");
+    let cash = accounts_list
+        .iter()
+        .find(|a| a.name == "Наличные")
+        .unwrap()
+        .id;
+    let card = accounts_list.iter().find(|a| a.name == "Карта").unwrap().id;
+    let totals_before = analytics::totals(&conn2, "1900-01-01", "9999-12-31")?;
+    let balances_before: Vec<(i64, i64)> = accounts_list
+        .iter()
+        .map(|a| (a.id, a.balance_minor))
+        .collect();
+    let transfer = accounts::create_transfer(
+        &conn2,
+        &accounts::TransferInput {
+            from_account_id: card,
+            to_account_id: cash,
+            amount_rubles: "500".into(),
+            date: "2026-12-12".into(),
+            note: "с карты в наличные".into(),
+        },
+    )?;
+    assert_eq!(transfer.amount_minor, 50_000);
+    assert_eq!(accounts::list_transfers(&conn2)?.len(), 1);
+    let balances_after = accounts::list(&conn2, false)?;
+    for (id, before) in &balances_before {
+        let after = balances_after
+            .iter()
+            .find(|a| a.id == *id)
+            .unwrap()
+            .balance_minor;
+        let expected = if *id == card {
+            before - 50_000
+        } else {
+            before + 50_000
+        };
+        assert_eq!(after, expected, "баланс счёта {id} после перевода");
+    }
+    // Перевод не искажает аналитику доходов/расходов.
+    let totals_after = analytics::totals(&conn2, "1900-01-01", "9999-12-31")?;
+    assert_eq!(totals_before.income_minor, totals_after.income_minor);
+    assert_eq!(totals_before.expense_minor, totals_after.expense_minor);
+    // Операция со счётом и фильтр по счёту.
+    let tx = transactions::create(
+        &conn2,
+        &TransactionInput {
+            tx_type: "expense".into(),
+            category_id: food_now,
+            amount_rubles: "222".into(),
+            date: "2026-12-13".into(),
+            note: "со счёта".into(),
+            account_id: Some(card),
+        },
+    )?;
+    assert_eq!(tx.account_name, "Карта");
+    let on_card = transactions::list(
+        &conn2,
+        &TransactionFilter {
+            account_id: Some(card),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(on_card.len(), 1);
+    // Импорт банковской выписки (Т-Банк, классический формат).
+    let bank_csv = dir.path().join("bank.csv");
+    std::fs::write(
+        &bank_csv,
+        "Дата;Время;Категория;MCC;Описание;Сумма;Валюта\n05.12.2026;10:00;Кафе;5812;КОФЕ;-150,00;RUB\n",
+    )?;
+    let bank_preview = csv_io::preview_bank_import(&conn2, &bank_csv)?;
+    assert_eq!(bank_preview.valid_rows.len(), 1);
+    let bank_result = csv_io::apply_import(
+        &conn2,
+        &bank_preview.valid_rows,
+        &bank_preview.new_categories,
+    )?;
+    assert_eq!(bank_result.imported, 1);
+    passed += 1;
+
+    println!("SMOKE OK: {}/{} шагов пройдено", passed, 19);
     Ok(())
 }

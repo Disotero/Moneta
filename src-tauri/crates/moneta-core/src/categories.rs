@@ -332,6 +332,8 @@ mod tests {
                 amount_rubles: "100".into(),
                 date: "2026-12-01".into(),
                 note: "".into(),
+
+                account_id: None,
             },
         )
         .unwrap();
@@ -374,6 +376,8 @@ mod tests {
                 note: "".into(),
                 frequency: "monthly".into(),
                 start_date: "2026-12-01".into(),
+
+                account_id: None,
             },
         )
         .unwrap();

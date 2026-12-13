@@ -1,12 +1,14 @@
-//! Точка входа Moneta. Инициализирует окно, открывает базу в app data dir
-//! и регистрирует все IPC-команды.
+//! Точка входа Moneta. Инициализирует окно, трей, открывает базу в app data
+//! dir и регистрирует все IPC-команды.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
 mod state;
 
-use tauri::Manager;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager};
 
 use crate::state::AppState;
 
@@ -15,8 +17,8 @@ use crate::state::AppState;
 #[cfg(target_os = "windows")]
 fn strip_native_window_frame(window: &tauri::WebviewWindow) {
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR,
-        DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWM_WINDOW_CORNER_PREFERENCE,
     };
 
     let Ok(hwnd) = window.hwnd() else {
@@ -35,10 +37,64 @@ fn strip_native_window_frame(window: &tauri::WebviewWindow) {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
-            &corner_preference as *const DWM_WINDOW_CORNER_PREFERENCE
-                as *const core::ffi::c_void,
+            &corner_preference as *const DWM_WINDOW_CORNER_PREFERENCE as *const core::ffi::c_void,
             std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
+    }
+}
+
+/// Настраивает иконку в трее: быстрый показ окна и добавление операции.
+///
+/// Крестик окна не закрывает приложение, а прячет его в трей — «Выход»
+/// в меню трея завершает процесс. Иконка трея — та же, что у окна.
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Показать Moneta", true, None::<&str>)?;
+    let quick_add = MenuItem::with_id(app, "quick_add", "Добавить операцию", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quick_add, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id("moneta-tray")
+        .tooltip("Moneta — личные финансы")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quick_add" => {
+                show_main_window(app);
+                // Событие подхватывает main.ts и открывает форму операции.
+                let _ = app.emit("quick-add", ());
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                match app.get_webview_window("main") {
+                    Some(window) if window.is_visible().unwrap_or(false) => {
+                        let _ = window.hide();
+                    }
+                    _ => show_main_window(app),
+                }
+            }
+        });
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
     }
 }
 
@@ -49,6 +105,14 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "windows")]
                 strip_native_window_frame(&window);
+                // Крестик прячет окно в трей вместо завершения приложения.
+                let window_for_close = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        let _ = window_for_close.hide();
+                        api.prevent_close();
+                    }
+                });
             }
             let db_path = app.path().app_data_dir()?.join("moneta.db");
             let app_state =
@@ -66,9 +130,19 @@ fn main() {
                 moneta_core::recurring::materialize_due(&conn, &today)?;
             }
             app.manage(app_state);
+            setup_tray(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::list_accounts,
+            commands::create_account,
+            commands::update_account,
+            commands::delete_account_check,
+            commands::delete_account,
+            commands::set_account_archived,
+            commands::create_transfer,
+            commands::list_transfers,
+            commands::delete_transfer,
             commands::list_transactions,
             commands::create_transaction,
             commands::update_transaction,
@@ -108,6 +182,7 @@ fn main() {
             commands::save_settings,
             commands::export_csv,
             commands::import_csv_preview,
+            commands::import_bank_csv_preview,
             commands::import_csv_apply,
             commands::backup_database,
             commands::restore_database,

@@ -8,6 +8,7 @@
 
 import {
   api,
+  type Account,
   type AppSettings,
   type BudgetOverview,
   type Category,
@@ -16,6 +17,7 @@ import {
   type PeriodComparison,
   type PeriodTotals,
   type Transaction,
+  type Transfer,
   type TrendPoint,
 } from './services/api';
 import { ALL_TIME_FROM, ALL_TIME_TO, analyticsRange, currentMonth } from './format';
@@ -23,6 +25,8 @@ import { ALL_TIME_FROM, ALL_TIME_TO, analyticsRange, currentMonth } from './form
 export interface Store {
   transactions: Transaction[];
   categories: Category[];
+  accounts: Account[];
+  transfers: Transfer[];
   month: string;
   settings: AppSettings | null;
   loading: boolean;
@@ -32,6 +36,8 @@ export interface Store {
 export const store: Store = {
   transactions: [],
   categories: [],
+  accounts: [],
+  transfers: [],
   month: currentMonth(),
   settings: null,
   loading: true,
@@ -55,10 +61,12 @@ export function invalidateAnalytics(): void {
   categoryBudgetCache.clear();
 }
 
-/** Полная перезагрузка списков (категории + операции). */
+/** Полная перезагрузка списков (категории, счета, операции, переводы). */
 export async function loadCore(): Promise<void> {
   store.categories = await api.listCategories();
   store.transactions = await api.listTransactions();
+  store.accounts = await api.listAccounts();
+  store.transfers = await api.listTransfers();
 }
 
 /** Первая загрузка при старте. */

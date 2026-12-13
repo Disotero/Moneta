@@ -10,6 +10,8 @@
  */
 
 import type {
+  Account,
+  AccountInput,
   AppSettings,
   BudgetOverview,
   Category,
@@ -21,6 +23,8 @@ import type {
   PeriodTotals,
   Transaction,
   TransactionFilter,
+  Transfer,
+  TransferInput,
   TrendPoint,
   TxType,
 } from './services/api';
@@ -40,6 +44,7 @@ interface MockTransaction {
   id: number;
   type: TxType;
   category_id: number;
+  account_id: number;
   amount_minor: number;
   date: string;
   note: string;
@@ -51,12 +56,33 @@ interface MockRecurring {
   id: number;
   type: TxType;
   category_id: number;
+  account_id: number | null;
   amount_minor: number;
   note: string;
   frequency: Frequency;
   start_date: string;
   next_date: string;
   is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockAccount {
+  id: number;
+  name: string;
+  icon: string;
+  color: string;
+  is_archived: boolean;
+  sort_order: number;
+}
+
+interface MockTransfer {
+  id: number;
+  from_account_id: number;
+  to_account_id: number;
+  amount_minor: number;
+  date: string;
+  note: string;
   created_at: string;
   updated_at: string;
 }
@@ -79,6 +105,8 @@ interface MockDb {
   transactions: MockTransaction[];
   recurring: MockRecurring[];
   goals: MockGoal[];
+  accounts: MockAccount[];
+  transfers: MockTransfer[];
   budgets: Record<string, number>; // month -> total_limit_minor
   categoryBudgets: Record<string, number>; // "categoryId|month" -> amount
   settings: AppSettings;
@@ -87,6 +115,14 @@ interface MockDb {
 }
 
 const STORAGE_KEY = 'moneta-mock-db-v1';
+
+/** Стартовые счета — как в миграции v3 настоящего SQLite. */
+function defaultAccounts(): MockAccount[] {
+  return [
+    { id: 101, name: 'Наличные', icon: 'wallet', color: 'green', is_archived: false, sort_order: 1 },
+    { id: 102, name: 'Карта', icon: 'credit-card', color: 'blue', is_archived: false, sort_order: 2 },
+  ];
+}
 
 function defaultCategories(): MockCategory[] {
   const expense: [string, string, string][] = [
@@ -128,6 +164,23 @@ function loadDb(): MockDb {
       if (!Array.isArray(db.recurring)) db.recurring = [];
       if (!Array.isArray(db.goals)) db.goals = [];
       if (typeof db.pin !== 'string') db.pin = null;
+      // Мок версии до счетов: добавляем стартовые счета и относим историю
+      // к первому из них — так же, как миграция v3 в настоящей базе.
+      if (!Array.isArray(db.accounts) || db.accounts.length === 0) {
+        db.accounts = defaultAccounts();
+      }
+      if (!Array.isArray(db.transfers)) db.transfers = [];
+      const defaultId = db.accounts
+        .filter((a) => !a.is_archived)
+        .sort((a, b) => a.sort_order - b.sort_order)[0]?.id;
+      if (defaultId !== undefined) {
+        db.transactions.forEach((t) => {
+          if (t.account_id == null) t.account_id = defaultId;
+        });
+        db.recurring.forEach((r) => {
+          if (r.account_id === undefined) r.account_id = defaultId;
+        });
+      }
       // Старые версии хранили маленький nextId: новые записи
       // не должны сталкиваться с id базовых категорий (1–16).
       db.nextId = Math.max(db.nextId ?? 1, 1000);
@@ -141,6 +194,8 @@ function loadDb(): MockDb {
     transactions: [],
     recurring: [],
     goals: [],
+    accounts: defaultAccounts(),
+    transfers: [],
     budgets: {},
     categoryBudgets: {},
     settings: { currency: 'RUB', currency_symbol: '₽', theme: 'dark', budget_notifications: true },
@@ -163,6 +218,21 @@ function minorFromRubles(text: string): number {
   const value = Number(normalized);
   if (!Number.isFinite(value) || value <= 0) throw new Error('Некорректная сумма');
   return Math.round(value * 100);
+}
+
+/** Счёт по id; null → счёт по умолчанию (первый неархивный). */
+function resolveMockAccount(db: MockDb, accountId: number | null): MockAccount {
+  if (accountId == null) {
+    const fallback = db.accounts
+      .filter((a) => !a.is_archived)
+      .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)[0];
+    if (!fallback) throw new Error('Счета не настроены');
+    return fallback;
+  }
+  const account = db.accounts.find((a) => a.id === accountId);
+  if (!account) throw new Error('Счёт не найден');
+  if (account.is_archived) throw new Error('Счёт заархивирован');
+  return account;
 }
 
 function nowIso(): string {
@@ -208,6 +278,7 @@ function advanceMockDate(date: string, frequency: Frequency, anchorDay: number):
 
 function recurringDto(db: MockDb, r: MockRecurring): RecurringTransactionDto {
   const cat = db.categories.find((c) => c.id === r.category_id);
+  const account = r.account_id != null ? db.accounts.find((a) => a.id === r.account_id) : undefined;
   return {
     id: r.id,
     type: r.type,
@@ -215,6 +286,8 @@ function recurringDto(db: MockDb, r: MockRecurring): RecurringTransactionDto {
     category_name: cat?.name ?? '?',
     icon: cat?.icon ?? 'ellipsis',
     color: cat?.color ?? 'green',
+    account_id: r.account_id ?? null,
+    account_name: account?.name ?? null,
     amount_minor: r.amount_minor,
     amount_rubles: r.amount_minor / 100,
     note: r.note,
@@ -234,6 +307,8 @@ interface RecurringTransactionDto {
   category_name: string;
   icon: string;
   color: string;
+  account_id: number | null;
+  account_name: string | null;
   amount_minor: number;
   amount_rubles: number;
   note: string;
@@ -295,6 +370,7 @@ function monthBounds(month: string): [string, string] {
 
 function txDto(db: MockDb, t: MockTransaction): Transaction {
   const cat = db.categories.find((c) => c.id === t.category_id);
+  const account = db.accounts.find((a) => a.id === t.account_id);
   return {
     id: t.id,
     type: t.type,
@@ -302,6 +378,8 @@ function txDto(db: MockDb, t: MockTransaction): Transaction {
     category_name: cat?.name ?? '?',
     icon: cat?.icon ?? 'ellipsis',
     color: cat?.color ?? 'green',
+    account_id: t.account_id,
+    account_name: account?.name ?? '?',
     amount_minor: t.amount_minor,
     amount_rubles: rubles(t.amount_minor),
     date: t.date,
@@ -313,6 +391,25 @@ function txDto(db: MockDb, t: MockTransaction): Transaction {
 
 function catDto(c: MockCategory): Category {
   return { ...c };
+}
+
+/** DTO перевода: с именами счетов на концах. */
+function transferDto(db: MockDb, x: MockTransfer): Transfer {
+  const from = db.accounts.find((a) => a.id === x.from_account_id);
+  const to = db.accounts.find((a) => a.id === x.to_account_id);
+  return {
+    id: x.id,
+    from_account_id: x.from_account_id,
+    from_account_name: from?.name ?? '?',
+    to_account_id: x.to_account_id,
+    to_account_name: to?.name ?? '?',
+    amount_minor: x.amount_minor,
+    amount_rubles: rubles(x.amount_minor),
+    date: x.date,
+    note: x.note,
+    created_at: x.created_at,
+    updated_at: x.updated_at,
+  };
 }
 
 /** Обработчик команды: (аргументы) → результат. */
@@ -385,7 +482,137 @@ export function createMockHandlers(): Record<string, Handler> {
   };
 
   const handlers: Record<string, Handler> = {
-    app_version: () => '1.2.0-mock',
+    app_version: () => '1.3.0-mock',
+
+    // ---------- Счета и переводы (мок) ----------
+
+    list_accounts: ({ includeArchived }) => {
+      const all = Boolean(includeArchived);
+      return db.accounts
+        .filter((a) => all || !a.is_archived)
+        .sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+        .map((a) => {
+          const income = db.transactions
+            .filter((t) => t.account_id === a.id && t.type === 'income')
+            .reduce((s, t) => s + t.amount_minor, 0);
+          const expense = db.transactions
+            .filter((t) => t.account_id === a.id && t.type === 'expense')
+            .reduce((s, t) => s + t.amount_minor, 0);
+          const incoming = db.transfers
+            .filter((x) => x.to_account_id === a.id)
+            .reduce((s, x) => s + x.amount_minor, 0);
+          const outgoing = db.transfers
+            .filter((x) => x.from_account_id === a.id)
+            .reduce((s, x) => s + x.amount_minor, 0);
+          const balance = income - expense + incoming - outgoing;
+          return { ...a, is_archived: Boolean(a.is_archived), balance_minor: balance, balance_rubles: rubles(balance) } satisfies Account;
+        });
+    },
+
+    create_account: ({ input }) => {
+      const { name, icon, color } = input as AccountInput;
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error('Введите название счёта');
+      if (db.accounts.some((a) => a.name.toLowerCase() === trimmed.toLowerCase())) {
+        throw new Error(`Счёт «${trimmed}» уже существует`);
+      }
+      const sortOrder = Math.max(0, ...db.accounts.map((a) => a.sort_order)) + 1;
+      const created: MockAccount = {
+        id: (db.nextId += 1),
+        name: trimmed,
+        icon,
+        color,
+        is_archived: false,
+        sort_order: sortOrder,
+      };
+      db.accounts.push(created);
+      saveDb(db);
+      return { ...created, is_archived: false, balance_minor: 0, balance_rubles: 0 } satisfies Account;
+    },
+
+    update_account: ({ id, input }) => {
+      const account = db.accounts.find((a) => a.id === id);
+      if (!account) throw new Error('Счёт не найден');
+      const { name, icon, color } = input as AccountInput;
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error('Введите название счёта');
+      if (db.accounts.some((a) => a.id !== id && a.name.toLowerCase() === trimmed.toLowerCase())) {
+        throw new Error(`Счёт «${trimmed}» уже существует`);
+      }
+      account.name = trimmed;
+      account.icon = icon;
+      account.color = color;
+      saveDb(db);
+      return null;
+    },
+
+    delete_account_check: ({ id }) => {
+      const usage =
+        db.transactions.filter((t) => t.account_id === id).length +
+        db.transfers.filter((x) => x.from_account_id === id || x.to_account_id === id).length +
+        db.recurring.filter((r) => r.account_id === id).length;
+      return { can_delete: usage === 0, usage_count: usage };
+    },
+
+    delete_account: ({ id }) => {
+      const usage =
+        db.transactions.filter((t) => t.account_id === id).length +
+        db.transfers.filter((x) => x.from_account_id === id || x.to_account_id === id).length +
+        db.recurring.filter((r) => r.account_id === id).length;
+      if (usage > 0) {
+        throw new Error(`Счёт используется в ${usage} записях. Заархивируйте его, чтобы скрыть из интерфейса.`);
+      }
+      const before = db.accounts.length;
+      db.accounts = db.accounts.filter((a) => a.id !== id);
+      saveDb(db);
+      return db.accounts.length < before;
+    },
+
+    set_account_archived: ({ id, archived }) => {
+      const account = db.accounts.find((a) => a.id === id);
+      if (!account) throw new Error('Счёт не найден');
+      account.is_archived = Boolean(archived);
+      saveDb(db);
+      return null;
+    },
+
+    create_transfer: ({ input }) => {
+      const inp = input as TransferInput;
+      const amount = minorFromRubles(inp.amount_rubles);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.date)) throw new Error('Некорректная дата');
+      if (inp.from_account_id === inp.to_account_id) {
+        throw new Error('Перевод между одним счётом не имеет смысла: выберите разные счета');
+      }
+      const from = db.accounts.find((a) => a.id === inp.from_account_id && !a.is_archived);
+      const to = db.accounts.find((a) => a.id === inp.to_account_id && !a.is_archived);
+      if (!from || !to) throw new Error('Счёт не найден или заархивирован');
+      const created: MockTransfer = {
+        id: ++db.nextId,
+        from_account_id: from.id,
+        to_account_id: to.id,
+        amount_minor: amount,
+        date: inp.date,
+        note: inp.note.trim(),
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.transfers.push(created);
+      saveDb(db);
+      return transferDto(db, created);
+    },
+
+    list_transfers: () =>
+      db.transfers
+        .slice()
+        .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
+        .map((x) => transferDto(db, x)),
+
+    delete_transfer: ({ id }) => {
+      const before = db.transfers.length;
+      db.transfers = db.transfers.filter((x) => x.id !== id);
+      saveDb(db);
+      return db.transfers.length < before;
+    },
 
     get_settings: () => db.settings,
 
@@ -493,16 +720,18 @@ export function createMockHandlers(): Record<string, Handler> {
     },
 
     create_transaction: ({ input }) => {
-      const inp = input as { type: TxType; category_id: number; amount_rubles: string; date: string; note: string };
+      const inp = input as { type: TxType; category_id: number; amount_rubles: string; date: string; note: string; account_id?: number | null };
       const amount = minorFromRubles(inp.amount_rubles);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.date)) throw new Error('Некорректная дата');
       const cat = db.categories.find((c) => c.id === inp.category_id);
       if (!cat) throw new Error('Категория не найдена');
       if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
       const created: MockTransaction = {
         id: (db.nextId += 1),
         type: inp.type,
         category_id: inp.category_id,
+        account_id: account.id,
         amount_minor: amount,
         date: inp.date,
         note: inp.note.trim(),
@@ -517,14 +746,16 @@ export function createMockHandlers(): Record<string, Handler> {
     update_transaction: ({ id, input }) => {
       const t = db.transactions.find((x) => x.id === id);
       if (!t) throw new Error('Операция не найдена');
-      const inp = input as { type: TxType; category_id: number; amount_rubles: string; date: string; note: string };
+      const inp = input as { type: TxType; category_id: number; amount_rubles: string; date: string; note: string; account_id?: number | null };
       const amount = minorFromRubles(inp.amount_rubles);
       const cat = db.categories.find((c) => c.id === inp.category_id);
       if (!cat) throw new Error('Категория не найдена');
       if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
       Object.assign(t, {
         type: inp.type,
         category_id: inp.category_id,
+        account_id: account.id,
         amount_minor: amount,
         date: inp.date,
         note: inp.note.trim(),
@@ -674,17 +905,19 @@ export function createMockHandlers(): Record<string, Handler> {
     create_recurring: ({ input }) => {
       const inp = input as {
         type: TxType; category_id: number; amount_rubles: string;
-        note: string; frequency: Frequency; start_date: string;
+        note: string; frequency: Frequency; start_date: string; account_id?: number | null;
       };
       const amount = minorFromRubles(inp.amount_rubles);
       const cat = db.categories.find((c) => c.id === inp.category_id);
       if (!cat) throw new Error('Категория не найдена');
       if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
       if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.start_date)) throw new Error('Некорректная дата');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
       const created: MockRecurring = {
         id: ++db.nextId,
         type: inp.type,
         category_id: inp.category_id,
+        account_id: account.id,
         amount_minor: amount,
         note: inp.note.trim(),
         frequency: inp.frequency,
@@ -704,14 +937,16 @@ export function createMockHandlers(): Record<string, Handler> {
       if (!rule) throw new Error('Правило не найдено');
       const inp = input as {
         type: TxType; category_id: number; amount_rubles: string;
-        note: string; frequency: Frequency; start_date: string;
+        note: string; frequency: Frequency; start_date: string; account_id?: number | null;
       };
       const cat = db.categories.find((c) => c.id === inp.category_id);
       if (!cat) throw new Error('Категория не найдена');
       if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
       Object.assign(rule, {
         type: inp.type,
         category_id: inp.category_id,
+        account_id: account.id,
         amount_minor: minorFromRubles(inp.amount_rubles),
         note: inp.note.trim(),
         frequency: inp.frequency,
@@ -752,12 +987,14 @@ export function createMockHandlers(): Record<string, Handler> {
       let created = 0;
       for (const rule of db.recurring) {
         if (!rule.is_active) continue;
+        const account = resolveMockAccount(db, rule.account_id);
         const anchor = Number(rule.start_date.slice(8, 10));
         while (rule.next_date <= today) {
           db.transactions.push({
             id: ++db.nextId,
             type: rule.type,
             category_id: rule.category_id,
+            account_id: account.id,
             amount_minor: rule.amount_minor,
             date: rule.next_date,
             note: rule.note,
@@ -906,6 +1143,9 @@ export function createMockHandlers(): Record<string, Handler> {
     },
     import_csv_preview: () => {
       throw new Error('В браузерном демо импорт недоступен — запустите приложение');
+    },
+    import_bank_csv_preview: () => {
+      throw new Error('В браузерном демо импорт выписки недоступен — запустите приложение');
     },
     import_csv_apply: () => {
       throw new Error('В браузерном демо импорт недоступен — запустите приложение');

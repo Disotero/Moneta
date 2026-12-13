@@ -1,13 +1,14 @@
 /**
  * main.ts — точка входа интерфейса Moneta.
  *
- * Инициализирует транспорт Tauri (или mock для браузера), навешивает
- * обработчики на все элементы прототипа и перерисовывает экраны из
- * данных backend. Демонстрационные массивы прототипа больше не используются.
+ * Инициализирует транспорт Tauri (или mock для браузера), применяет тему,
+ * навешивает обработчики на все элементы и перерисовывает экраны из
+ * данных backend.
  */
 
 import { core } from '@tauri-apps/api';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { listen } from '@tauri-apps/api/event';
 import { open, save, ask } from '@tauri-apps/plugin-dialog';
 import { api, configureInvoke, type Transaction, type TransactionInput } from './services/api';
 import { currentMonth, money, monthTitle, shiftMonth, todayIso } from './format';
@@ -21,6 +22,8 @@ import {
   visibleCategories,
 } from './store';
 import {
+  renderAccountFilterOptions,
+  renderAccountPicker,
   renderAnalytics,
   renderBudget,
   renderCategoryFilterOptions,
@@ -29,6 +32,7 @@ import {
   renderTransactions,
 } from './render';
 import {
+  accountsManagerDialog,
   confirmDialog,
   exportRangeDialog,
   goalsManagerDialog,
@@ -41,9 +45,11 @@ import {
   removePinFlow,
   setPinFlow,
   transactionDetails,
+  transferDetails,
+  transferDialog,
 } from './dialogs';
 import { maybeLock } from './lock';
-import { $, $$, renderIcons, toast } from './ui';
+import { $, $$, renderIcons, toast, toastWithAction } from './ui';
 
 // ---- Инициализация транспорта ----
 
@@ -66,15 +72,42 @@ function setupWindowChrome(): void {
   document.documentElement.classList.add('tauri');
   const appWindow = getCurrentWindow();
   document.getElementById('winMinimize')?.addEventListener('click', () => void appWindow.minimize());
+  // Крестик лишь просит закрыть окно: Rust-слой перехватывает запрос
+  // и прячет окно в трей — приложение остаётся доступным.
   document.getElementById('winClose')?.addEventListener('click', () => void appWindow.close());
 }
 
 setupWindowChrome();
 
+// ---- Тема оформления ----
+
+function applyTheme(theme: string): void {
+  const light = theme === 'light';
+  document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark');
+  const state = document.getElementById('themeState');
+  if (state) state.textContent = light ? 'Светлая' : 'Тёмная';
+  const icon = document.getElementById('themeIcon');
+  if (icon) icon.setAttribute('data-lucide', light ? 'sun' : 'moon');
+}
+
+async function editTheme(): Promise<void> {
+  if (!store.settings) return;
+  const next = store.settings.theme === 'light' ? 'dark' : 'light';
+  store.settings.theme = next;
+  try {
+    await api.saveSettings(store.settings);
+    applyTheme(next);
+    toast(`Тема: ${next === 'light' ? 'светлая' : 'тёмная'}`);
+  } catch (err) {
+    toast(err instanceof Error ? err.message : 'Не удалось сохранить тему');
+  }
+}
+
 // ---- Состояние UI ----
 
 let selectedType: 'expense' | 'income' = 'expense';
 let selectedCategoryId: number | null = null;
+let selectedAccountId: number | null = null;
 let editingTransactionId: number | null = null;
 let analyticsPeriod: 'week' | 'month' | 'quarter' | 'year' = 'month';
 
@@ -109,6 +142,7 @@ async function refreshAll(): Promise<void> {
   await renderHome();
   renderTransactions();
   renderCategoryFilterOptions();
+  renderAccountFilterOptions();
   syncMonthLabels();
   await renderBudget();
   const active = $('.page.active')?.id.replace('page-', '');
@@ -122,6 +156,7 @@ function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
   // а поля формы всегда очищаем — старые значения не должны переноситься.
   selectedType = editing?.type ?? type ?? selectedType;
   editingTransactionId = editing?.id ?? null;
+  selectedAccountId = editing?.account_id ?? null;
   $('#modalTitle').textContent = editing ? 'Изменить операцию' : 'Новая операция';
   $('#submitTransaction').textContent = editing ? 'Сохранить' : 'Добавить операцию';
   const typeSwitch = $('#transactionForm').querySelector('.type-switch') as HTMLElement | null;
@@ -132,13 +167,21 @@ function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
   syncTypeSwitch();
   selectedCategoryId = editing?.category_id ?? null;
   selectedCategoryId = renderCategoryPicker(selectedType, selectedCategoryId);
-  $('#modalBackdrop').classList.remove('hidden');
+  selectedAccountId = renderAccountPicker(selectedAccountId);
+  const backdrop = $('#modalBackdrop');
+  backdrop.classList.remove('hidden');
+  // Появление с анимацией: класс open в следующем кадре.
+  requestAnimationFrame(() => backdrop.classList.add('open'));
   renderIcons();
   ($('#amountInput') as HTMLInputElement).focus();
 }
 
 function closeModal(): void {
-  $('#modalBackdrop').classList.add('hidden');
+  const backdrop = $('#modalBackdrop');
+  backdrop.classList.remove('open');
+  window.setTimeout(() => {
+    if (!backdrop.classList.contains('open')) backdrop.classList.add('hidden');
+  }, 260);
   editingTransactionId = null;
 }
 
@@ -161,6 +204,7 @@ async function submitTransaction(e: Event): Promise<void> {
     amount_rubles: amount,
     date,
     note,
+    account_id: selectedAccountId,
   };
   try {
     if (editingTransactionId) {
@@ -227,22 +271,36 @@ async function exportData(): Promise<void> {
   }
 }
 
+/** Общий флоу импорта: выбор файла → превью → подтверждение → запись. */
+async function runImport(preview: (path: string) => ReturnType<typeof api.importCsvPreview>): Promise<void> {
+  const path = await pickOpenFile(['csv']);
+  if (!path) return;
+  const previewData = await preview(path);
+  importReportDialog(previewData.valid_rows.length, previewData.errors, previewData.new_categories, async () => {
+    try {
+      const result = await api.importCsvApply(previewData);
+      await refreshAll();
+      toast(`Импортировано операций: ${result.imported}${result.created_categories ? `, новых категорий: ${result.created_categories}` : ''}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Не удалось импортировать');
+    }
+  });
+}
+
 async function importData(): Promise<void> {
   try {
-    const path = await pickOpenFile(['csv']);
-    if (!path) return;
-    const preview = await api.importCsvPreview(path);
-    importReportDialog(preview.valid_rows.length, preview.errors, preview.new_categories, async () => {
-      try {
-        const result = await api.importCsvApply(preview);
-        await refreshAll();
-        toast(`Импортировано операций: ${result.imported}${result.created_categories ? `, новых категорий: ${result.created_categories}` : ''}`);
-      } catch (err) {
-        toast(err instanceof Error ? err.message : 'Не удалось импортировать');
-      }
-    });
+    await runImport((path) => api.importCsvPreview(path));
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Не удалось прочитать файл');
+  }
+}
+
+/** Импорт выписки банка (Т-Банк, Сбер, ДзенМани). */
+async function importBankData(): Promise<void> {
+  try {
+    await runImport((path) => api.importBankCsvPreview(path));
+  } catch (err) {
+    toast(err instanceof Error ? err.message : 'Не удалось разобрать выписку');
   }
 }
 
@@ -333,16 +391,6 @@ async function editCurrency(): Promise<void> {
   }
 }
 
-async function editTheme(): Promise<void> {
-  if (!store.settings) return;
-  const answer = await ask('В Moneta реализована тёмная тема. Светлая тема — в планах следующих версий. Оставить тёмную?', { title: 'Тема оформления', kind: 'info' });
-  if (answer) {
-    store.settings.theme = 'dark';
-    await api.saveSettings(store.settings);
-    toast('Тема: тёмная');
-  }
-}
-
 async function toggleNotifications(e: Event): Promise<void> {
   if (!store.settings) return;
   const checked = (e.target as HTMLInputElement).checked;
@@ -374,6 +422,11 @@ function bindEvents(): void {
   $('#modalBackdrop').addEventListener('mousedown', (e) => {
     if (e.target === $('#modalBackdrop')) closeModal();
   });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('#modalBackdrop').classList.contains('open')) {
+      closeModal();
+    }
+  });
   $$('#transactionForm .type-switch button').forEach((b) =>
     b.addEventListener('click', () => {
       selectedType = (b as HTMLElement).dataset.type as 'income' | 'expense';
@@ -387,7 +440,19 @@ function bindEvents(): void {
     selectedCategoryId = Number(btn.dataset.category);
     renderCategoryPicker(selectedType, selectedCategoryId);
   });
+  $('#accountPicker').addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest('[data-account]') as HTMLElement | null;
+    if (!btn) return;
+    selectedAccountId = Number(btn.dataset.account);
+    renderAccountPicker(selectedAccountId);
+  });
   $('#transactionForm').addEventListener('submit', submitTransaction);
+
+  // Переводы
+  $('#transferBtn').addEventListener('click', async () => {
+    const done = await transferDialog();
+    if (done) await refreshAll();
+  });
 
   // Список операций: фильтры, поиск
   $('#transactionFilters').addEventListener('click', (e) => {
@@ -404,14 +469,23 @@ function bindEvents(): void {
   $('#filterToggle').addEventListener('click', () => $('#extraFilters').classList.toggle('hidden'));
   $('#resetFilters').addEventListener('click', () => {
     ($('#categoryFilter') as HTMLSelectElement).value = 'all';
+    ($('#accountFilter') as HTMLSelectElement).value = 'all';
     ($('#transactionSearch') as HTMLInputElement).value = '';
     $$('#transactionFilters button').forEach((b) => b.classList.toggle('selected', (b as HTMLElement).dataset.filter === 'all'));
     renderTransactions();
   });
   $('#categoryFilter').addEventListener('change', renderTransactions);
+  $('#accountFilter').addEventListener('change', renderTransactions);
 
-  // Клик по операции → детали
+  // Клик по операции → детали (переводы — свои детали)
   $('#allTransactions').addEventListener('click', (e) => {
+    const transferRow = (e.target as HTMLElement).closest('[data-transfer-id]') as HTMLElement | null;
+    if (transferRow) {
+      const id = Number(transferRow.dataset.transferId);
+      const transfer = store.transfers.find((x) => x.id === id);
+      if (transfer) transferDetails(transfer, () => void refreshAll());
+      return;
+    }
     const row = (e.target as HTMLElement).closest('.transaction-row') as HTMLElement | null;
     if (!row) return;
     const id = Number(row.dataset.id);
@@ -420,6 +494,13 @@ function bindEvents(): void {
     transactionDetails(tx, (t) => openModal(t.type, t), () => void refreshAll());
   });
   $('#recentTransactions').addEventListener('click', (e) => {
+    const transferRow = (e.target as HTMLElement).closest('[data-transfer-id]') as HTMLElement | null;
+    if (transferRow) {
+      const id = Number(transferRow.dataset.transferId);
+      const transfer = store.transfers.find((x) => x.id === id);
+      if (transfer) transferDetails(transfer, () => void refreshAll());
+      return;
+    }
     const row = (e.target as HTMLElement).closest('.transaction-row') as HTMLElement | null;
     if (!row) return;
     const id = Number(row.dataset.id);
@@ -428,6 +509,24 @@ function bindEvents(): void {
     setPage('transactions');
     transactionDetails(tx, (t) => openModal(t.type, t), () => void refreshAll());
   });
+
+  // Счета: клик по карточке → операции этого счёта
+  $('#accountStrip').addEventListener('click', (e) => {
+    const more = (e.target as HTMLElement).closest('#accountsMore') as HTMLElement | null;
+    if (more) {
+      accountsManagerDialog(() => void refreshAll());
+      return;
+    }
+    const chip = (e.target as HTMLElement).closest('[data-account]') as HTMLElement | null;
+    if (!chip) return;
+    const id = Number(chip.dataset.account);
+    setPage('transactions');
+    $('#extraFilters').classList.remove('hidden');
+    ($('#accountFilter') as HTMLSelectElement).value = String(id);
+    renderTransactions();
+  });
+  $('#manageAccounts').addEventListener('click', () => accountsManagerDialog(() => void refreshAll()));
+  $('#manageAccountsSetting').addEventListener('click', () => accountsManagerDialog(() => void refreshAll()));
 
   // Аналитика: период автоматически рассчитывается относительно текущей даты.
   $('#analyticsPeriod').addEventListener('click', (e) => {
@@ -514,6 +613,7 @@ function bindEvents(): void {
   $('#pinSetting').addEventListener('click', () => void editPin());
   $('#exportData').addEventListener('click', () => void exportData());
   $('#importData').addEventListener('click', () => void importData());
+  $('#importBankData').addEventListener('click', () => void importBankData());
   $('#backupData').addEventListener('click', () => void backupData());
   $('#restoreData').addEventListener('click', () => void restoreData());
   $('#manageCategories').addEventListener('click', () => manageCategoriesDialog(() => void refreshAll()));
@@ -550,6 +650,12 @@ async function start(): Promise<void> {
       if (!handler) throw new Error(`Мок: команда ${cmd} не реализована`);
       return handler((args ?? {}) as Record<string, unknown>);
     });
+  } else {
+    // Трей: событие «быстрое добавление» открывает форму операции.
+    void listen('quick-add', () => {
+      setPage('home');
+      openModal();
+    }).catch(() => undefined);
   }
   // PIN-блокировка: если PIN задан, интерфейс не показывается до ввода.
   await maybeLock();
@@ -566,14 +672,22 @@ async function start(): Promise<void> {
     toast('Демо-режим браузера: backend доступен только в приложении');
   }
 
+  // Скелетоны вместо мигания пустоты до первой загрузки.
+  $('#recentTransactions').innerHTML = staggerSkeleton();
+  $('#allTransactions').innerHTML = staggerSkeleton();
+  $('#homeLegend').innerHTML = staggerSkeleton();
+
   await bootstrapStore();
   if (store.loadError) {
     $('#recentTransactions').innerHTML = `<div class="empty-state"><i data-lucide="triangle-alert"></i>${store.loadError}</div>`;
     $('#allTransactions').innerHTML = `<div class="empty-state"><i data-lucide="triangle-alert"></i>${store.loadError}</div>`;
     renderIcons();
-    toast(store.loadError);
+    toastWithAction(store.loadError, { label: 'Ок', onClick: () => undefined });
     return;
   }
+
+  // Тема применяется как можно раньше после загрузки настроек.
+  applyTheme(store.settings?.theme ?? 'dark');
 
   // Повторяющиеся операции: создаем списания за наступившие даты
   // (в приложении backend уже сделал это при старте — вызов ничего не добавит).
@@ -591,10 +705,15 @@ async function start(): Promise<void> {
   store.month = currentMonth();
   syncMonthLabels();
   renderCategoryFilterOptions();
+  renderAccountFilterOptions();
   renderTransactions();
   await renderHome();
   await renderBudget();
   renderIcons();
+}
+
+function staggerSkeleton(): string {
+  return '<div class="skeleton-list"><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div></div>';
 }
 
 if (document.readyState === 'loading') {

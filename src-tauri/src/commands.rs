@@ -5,11 +5,12 @@
 
 use tauri::State;
 
+use moneta_core::accounts::{self, AccountInput, TransferInput};
 use moneta_core::categories::{self, CategoryInput};
 use moneta_core::csv_io::{self, ImportPreview, ImportResult};
 use moneta_core::error::{ErrorPayload, MonetaResult};
-use moneta_core::recurring::{self, RecurringInput};
 use moneta_core::goals::{self, GoalInput};
+use moneta_core::recurring::{self, RecurringInput};
 use moneta_core::settings::AppSettings;
 use moneta_core::transactions::{TransactionFilter, TransactionInput};
 use moneta_core::{analytics, backup, budget, MonetaError};
@@ -45,7 +46,9 @@ pub fn list_transactions(
     filter: Option<TransactionFilter>,
 ) -> Result<Vec<moneta_core::transactions::Transaction>, ErrorPayload> {
     let filter = filter.unwrap_or_default();
-    with_db(&state, |conn| moneta_core::transactions::list(conn, &filter))
+    with_db(&state, |conn| {
+        moneta_core::transactions::list(conn, &filter)
+    })
 }
 
 #[tauri::command]
@@ -53,7 +56,9 @@ pub fn create_transaction(
     state: State<'_, AppState>,
     input: TransactionInput,
 ) -> Result<moneta_core::transactions::Transaction, ErrorPayload> {
-    with_db(&state, |conn| moneta_core::transactions::create(conn, &input))
+    with_db(&state, |conn| {
+        moneta_core::transactions::create(conn, &input)
+    })
 }
 
 #[tauri::command]
@@ -62,12 +67,84 @@ pub fn update_transaction(
     id: i64,
     input: TransactionInput,
 ) -> Result<moneta_core::transactions::Transaction, ErrorPayload> {
-    with_db(&state, |conn| moneta_core::transactions::update(conn, id, &input))
+    with_db(&state, |conn| {
+        moneta_core::transactions::update(conn, id, &input)
+    })
 }
 
 #[tauri::command]
 pub fn delete_transaction(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
     with_db(&state, |conn| moneta_core::transactions::delete(conn, id))
+}
+
+// ---------- Счета и переводы ----------
+
+#[tauri::command]
+pub fn list_accounts(
+    state: State<'_, AppState>,
+    include_archived: Option<bool>,
+) -> Result<Vec<accounts::Account>, ErrorPayload> {
+    with_db(&state, |conn| {
+        accounts::list(conn, include_archived.unwrap_or(false))
+    })
+}
+
+#[tauri::command]
+pub fn create_account(
+    state: State<'_, AppState>,
+    input: AccountInput,
+) -> Result<accounts::Account, ErrorPayload> {
+    with_db(&state, |conn| accounts::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_account(
+    state: State<'_, AppState>,
+    id: i64,
+    input: AccountInput,
+) -> Result<accounts::Account, ErrorPayload> {
+    with_db(&state, |conn| accounts::update(conn, id, &input))
+}
+
+#[tauri::command]
+pub fn delete_account_check(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<categories::DeleteCheck, ErrorPayload> {
+    with_db(&state, |conn| accounts::delete_check(conn, id))
+}
+
+#[tauri::command]
+pub fn delete_account(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| accounts::delete(conn, id))
+}
+
+/// Скрывает счёт из интерфейсов (история остаётся на счёте).
+#[tauri::command]
+pub fn set_account_archived(
+    state: State<'_, AppState>,
+    id: i64,
+    archived: bool,
+) -> Result<accounts::Account, ErrorPayload> {
+    with_db(&state, |conn| accounts::set_archived(conn, id, archived))
+}
+
+#[tauri::command]
+pub fn create_transfer(
+    state: State<'_, AppState>,
+    input: TransferInput,
+) -> Result<accounts::Transfer, ErrorPayload> {
+    with_db(&state, |conn| accounts::create_transfer(conn, &input))
+}
+
+#[tauri::command]
+pub fn list_transfers(state: State<'_, AppState>) -> Result<Vec<accounts::Transfer>, ErrorPayload> {
+    with_db(&state, accounts::list_transfers)
+}
+
+#[tauri::command]
+pub fn delete_transfer(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| accounts::delete_transfer(conn, id))
 }
 
 // ---------- Категории ----------
@@ -125,7 +202,9 @@ pub fn delete_category(
     id: i64,
     move_to: Option<i64>,
 ) -> Result<(), ErrorPayload> {
-    with_db(&state, |conn| categories::delete_with_move(conn, id, move_to))
+    with_db(&state, |conn| {
+        categories::delete_with_move(conn, id, move_to)
+    })
 }
 
 // ---------- Аналитика ----------
@@ -169,7 +248,9 @@ pub fn trend(
             })
         }
     };
-    with_db(&state, |conn| analytics::trend(conn, &date_from, &date_to, grouping))
+    with_db(&state, |conn| {
+        analytics::trend(conn, &date_from, &date_to, grouping)
+    })
 }
 
 #[tauri::command]
@@ -258,12 +339,10 @@ pub fn set_recurring_active(
     id: i64,
     active: bool,
 ) -> Result<moneta_core::recurring::RecurringTransaction, ErrorPayload> {
-    let today = if active {
-        Some(today_utc())
-    } else {
-        None
-    };
-    with_db(&state, |conn| recurring::set_active(conn, id, active, today.as_deref()))
+    let today = if active { Some(today_utc()) } else { None };
+    with_db(&state, |conn| {
+        recurring::set_active(conn, id, active, today.as_deref())
+    })
 }
 
 #[tauri::command]
@@ -335,7 +414,9 @@ pub fn copy_budget_month(
     from_month: String,
     to_month: String,
 ) -> Result<budget::BudgetCopyResult, ErrorPayload> {
-    with_db(&state, |conn| budget::copy_month(conn, &from_month, &to_month))
+    with_db(&state, |conn| {
+        budget::copy_month(conn, &from_month, &to_month)
+    })
 }
 
 // ---------- PIN-код ----------
@@ -363,7 +444,9 @@ pub fn pin_verify(state: State<'_, AppState>, pin: String) -> Result<bool, Error
 
 #[tauri::command]
 pub fn pin_remove(state: State<'_, AppState>, current: String) -> Result<(), ErrorPayload> {
-    with_db(&state, |conn| moneta_core::security::remove_pin(conn, &current))
+    with_db(&state, |conn| {
+        moneta_core::security::remove_pin(conn, &current)
+    })
 }
 
 // ---------- Настройки ----------
@@ -405,7 +488,20 @@ pub fn import_csv_preview(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<ImportPreview, ErrorPayload> {
-    with_db(&state, |conn| csv_io::preview_import(conn, std::path::Path::new(&path)))
+    with_db(&state, |conn| {
+        csv_io::preview_import(conn, std::path::Path::new(&path))
+    })
+}
+
+/// Предпросмотр импорта выписки банка (Т-Банк, Сбер, ДзенМани).
+#[tauri::command]
+pub fn import_bank_csv_preview(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ImportPreview, ErrorPayload> {
+    with_db(&state, |conn| {
+        csv_io::preview_bank_import(conn, std::path::Path::new(&path))
+    })
 }
 
 #[tauri::command]
@@ -414,11 +510,7 @@ pub fn import_csv_apply(
     preview: ImportPreview,
 ) -> Result<ImportResult, ErrorPayload> {
     with_db(&state, |conn| {
-        csv_io::apply_import(
-            conn,
-            &preview.valid_rows,
-            &preview.new_categories,
-        )
+        csv_io::apply_import(conn, &preview.valid_rows, &preview.new_categories)
     })
 }
 
@@ -434,10 +526,7 @@ pub fn backup_database(state: State<'_, AppState>, path: String) -> Result<(), E
 /// Восстанавливает базу и перезапускает подключение: кеш страниц старого
 /// соединения не должен отдавать устаревшие данные после подмены содержимого.
 #[tauri::command]
-pub fn restore_database(
-    state: State<'_, AppState>,
-    path: String,
-) -> Result<String, ErrorPayload> {
+pub fn restore_database(state: State<'_, AppState>, path: String) -> Result<String, ErrorPayload> {
     let db_path = state.db_path.clone();
     let mut guard = state
         .db

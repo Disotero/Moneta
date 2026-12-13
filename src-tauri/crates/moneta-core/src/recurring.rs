@@ -20,6 +20,9 @@ pub struct RecurringTransaction {
     pub category_name: String,
     pub icon: String,
     pub color: String,
+    /// Счёт списания/поступления; None — счёт по умолчанию.
+    pub account_id: Option<i64>,
+    pub account_name: Option<String>,
     pub amount_minor: i64,
     pub amount_rubles: f64,
     pub note: String,
@@ -43,14 +46,17 @@ pub struct RecurringInput {
     pub note: String,
     pub frequency: String,
     pub start_date: String,
+    /// Счёт операции; None — счёт по умолчанию.
+    #[serde(default)]
+    pub account_id: Option<i64>,
 }
 
 const RECURRING_COLUMNS: &str = "r.id, r.type, r.category_id, c.name, c.icon, c.color, \
-     r.amount_minor, r.note, r.frequency, r.start_date, r.next_date, r.is_active, \
-     r.created_at, r.updated_at";
+     r.account_id, a.name, r.amount_minor, r.note, r.frequency, r.start_date, r.next_date, \
+     r.is_active, r.created_at, r.updated_at";
 
 fn map_recurring(row: &Row<'_>) -> rusqlite::Result<RecurringTransaction> {
-    let amount_minor: i64 = row.get(6)?;
+    let amount_minor: i64 = row.get(8)?;
     Ok(RecurringTransaction {
         id: row.get(0)?,
         tx_type: row.get(1)?,
@@ -58,15 +64,17 @@ fn map_recurring(row: &Row<'_>) -> rusqlite::Result<RecurringTransaction> {
         category_name: row.get(3)?,
         icon: row.get(4)?,
         color: row.get(5)?,
+        account_id: row.get(6)?,
+        account_name: row.get(7)?,
         amount_minor,
         amount_rubles: amount_minor as f64 / 100.0,
-        note: row.get(7)?,
-        frequency: row.get(8)?,
-        start_date: row.get(9)?,
-        next_date: row.get(10)?,
-        is_active: row.get::<_, i64>(11)? != 0,
-        created_at: row.get(12)?,
-        updated_at: row.get(13)?,
+        note: row.get(9)?,
+        frequency: row.get(10)?,
+        start_date: row.get(11)?,
+        next_date: row.get(12)?,
+        is_active: row.get::<_, i64>(13)? != 0,
+        created_at: row.get(14)?,
+        updated_at: row.get(15)?,
     })
 }
 
@@ -74,7 +82,8 @@ fn get_by_id(conn: &Connection, id: i64) -> MonetaResult<RecurringTransaction> {
     conn.query_row(
         &format!(
             "SELECT {RECURRING_COLUMNS} FROM recurring_transactions r \
-             JOIN categories c ON c.id = r.category_id WHERE r.id = ?1"
+             JOIN categories c ON c.id = r.category_id \
+             LEFT JOIN accounts a ON a.id = r.account_id WHERE r.id = ?1"
         ),
         params![id],
         map_recurring,
@@ -90,6 +99,7 @@ pub fn list(conn: &Connection) -> MonetaResult<Vec<RecurringTransaction>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {RECURRING_COLUMNS} FROM recurring_transactions r \
          JOIN categories c ON c.id = r.category_id \
+         LEFT JOIN accounts a ON a.id = r.account_id \
          ORDER BY r.is_active DESC, r.next_date, r.id"
     ))?;
     let rows = stmt.query_map([], map_recurring)?;
@@ -120,6 +130,7 @@ fn validate_input(conn: &Connection, input: &RecurringInput) -> MonetaResult<()>
             "Тип операции не совпадает с типом выбранной категории",
         ));
     }
+    crate::accounts::resolve_account(conn, input.account_id)?;
     Ok(())
 }
 
@@ -131,15 +142,16 @@ pub fn create(conn: &Connection, input: &RecurringInput) -> MonetaResult<Recurri
 
     conn.execute(
         "INSERT INTO recurring_transactions \
-         (type, category_id, amount_minor, note, frequency, start_date, next_date) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+         (type, category_id, amount_minor, note, frequency, start_date, next_date, account_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
         params![
             input.tx_type,
             input.category_id,
             amount_minor,
             note,
             input.frequency,
-            input.start_date
+            input.start_date,
+            input.account_id
         ],
     )?;
     get_by_id(conn, conn.last_insert_rowid())
@@ -156,8 +168,8 @@ pub fn update(
     let note = validation::sanitize_note(&input.note);
     let affected = conn.execute(
         "UPDATE recurring_transactions SET type=?1, category_id=?2, amount_minor=?3, \
-         note=?4, frequency=?5, start_date=?6, next_date=?6, \
-         updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?7",
+         note=?4, frequency=?5, start_date=?6, next_date=?6, account_id=?7, \
+         updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?8",
         params![
             input.tx_type,
             input.category_id,
@@ -165,6 +177,7 @@ pub fn update(
             note,
             input.frequency,
             input.start_date,
+            input.account_id,
             id
         ],
     )?;
@@ -297,6 +310,8 @@ pub fn materialize_due(conn: &Connection, today: &str) -> MonetaResult<usize> {
         };
         for id in ids {
             let rule = get_by_id(conn, id)?;
+            // Счёт правила; при его отсутствии — счёт по умолчанию.
+            let account_id = crate::accounts::resolve_account(conn, rule.account_id)?;
             // Якорный день месяца из start_date: «каждое 31-е» остаётся 31-м
             // и после короткого февраля.
             let anchor = civil(&rule.start_date)
@@ -306,14 +321,15 @@ pub fn materialize_due(conn: &Connection, today: &str) -> MonetaResult<usize> {
             let mut next = rule.next_date.clone();
             while next.as_str() <= today {
                 conn.execute(
-                    "INSERT INTO transactions (type, category_id, amount_minor, \
-                     transaction_date, note) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO transactions (type, category_id, account_id, amount_minor, \
+                     transaction_date, note) VALUES (?1, ?2, ?6, ?3, ?4, ?5)",
                     params![
                         rule.tx_type,
                         rule.category_id,
                         rule.amount_minor,
                         next,
-                        rule.note
+                        rule.note,
+                        account_id
                     ],
                 )?;
                 created += 1;
@@ -367,6 +383,7 @@ mod tests {
             note: "регулярный".to_string(),
             frequency: frequency.to_string(),
             start_date: start.to_string(),
+            account_id: None,
         }
     }
 

@@ -19,6 +19,9 @@ pub struct Transaction {
     pub category_name: String,
     pub icon: String,
     pub color: String,
+    /// Счёт операции.
+    pub account_id: i64,
+    pub account_name: String,
     /// Точная сумма в копейках — источник истины.
     pub amount_minor: i64,
     /// Рубли для отображения (производное от `amount_minor`).
@@ -34,6 +37,7 @@ pub struct Transaction {
 ///
 /// `amount_rubles` приходит строкой из интерфейса, чтобы избежать
 /// ошибок двоичного представления float при передаче через IPC.
+/// `account_id = None` означает счёт по умолчанию.
 #[derive(Debug, Deserialize)]
 pub struct TransactionInput {
     #[serde(rename = "type")]
@@ -44,6 +48,8 @@ pub struct TransactionInput {
     pub date: String,
     #[serde(default)]
     pub note: String,
+    #[serde(default)]
+    pub account_id: Option<i64>,
 }
 
 /// Фильтр списка операций. Поля `None` означают «любое значение».
@@ -59,6 +65,8 @@ pub struct TransactionFilter {
     pub category_id: Option<i64>,
     /// Подстрока в названии категории или комментарии.
     pub search: Option<String>,
+    /// Счёт операции.
+    pub account_id: Option<i64>,
 }
 
 /// Возвращает операции, отсортированные по дате по убыванию, затем по id.
@@ -67,8 +75,10 @@ pub fn list(conn: &Connection, filter: &TransactionFilter) -> MonetaResult<Vec<T
 
     let mut sql = String::from(
         "SELECT t.id, t.type, t.category_id, c.name, c.icon, c.color, \
-         t.amount_minor, t.transaction_date, t.note, t.created_at, t.updated_at \
-         FROM transactions t JOIN categories c ON c.id = t.category_id WHERE 1=1",
+         t.account_id, a.name, t.amount_minor, t.transaction_date, t.note, t.created_at, t.updated_at \
+         FROM transactions t \
+         JOIN categories c ON c.id = t.category_id \
+         JOIN accounts a ON a.id = t.account_id WHERE 1=1",
     );
     let mut values: Vec<Value> = Vec::new();
     fn push(values: &mut Vec<Value>, sql: &mut String, cond: &str, v: Value) {
@@ -108,6 +118,14 @@ pub fn list(conn: &Connection, filter: &TransactionFilter) -> MonetaResult<Vec<T
             Value::from(category_id),
         );
     }
+    if let Some(account_id) = filter.account_id {
+        push(
+            &mut values,
+            &mut sql,
+            "t.account_id = ?",
+            Value::from(account_id),
+        );
+    }
     if let Some(search) = filter
         .search
         .as_deref()
@@ -138,8 +156,10 @@ pub fn list(conn: &Connection, filter: &TransactionFilter) -> MonetaResult<Vec<T
 pub fn get(conn: &Connection, id: i64) -> MonetaResult<Transaction> {
     conn.query_row(
         "SELECT t.id, t.type, t.category_id, c.name, c.icon, c.color, \
-         t.amount_minor, t.transaction_date, t.note, t.created_at, t.updated_at \
-         FROM transactions t JOIN categories c ON c.id = t.category_id WHERE t.id = ?1",
+         t.account_id, a.name, t.amount_minor, t.transaction_date, t.note, t.created_at, t.updated_at \
+         FROM transactions t \
+         JOIN categories c ON c.id = t.category_id \
+         JOIN accounts a ON a.id = t.account_id WHERE t.id = ?1",
         params![id],
         map_transaction,
     )
@@ -171,16 +191,18 @@ pub fn create(conn: &Connection, input: &TransactionInput) -> MonetaResult<Trans
             "Тип операции не совпадает с типом выбранной категории",
         ));
     }
+    let account_id = crate::accounts::resolve_account(conn, input.account_id)?;
 
     conn.execute(
-        "INSERT INTO transactions (type, category_id, amount_minor, transaction_date, note) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO transactions (type, category_id, account_id, amount_minor, transaction_date, note) \
+         VALUES (?1, ?2, ?6, ?3, ?4, ?5)",
         params![
             input.tx_type,
             input.category_id,
             amount_minor,
             input.date,
-            note
+            note,
+            account_id
         ],
     )?;
     get(conn, conn.last_insert_rowid())
@@ -208,17 +230,19 @@ pub fn update(conn: &Connection, id: i64, input: &TransactionInput) -> MonetaRes
             "Тип операции не совпадает с типом выбранной категории",
         ));
     }
+    let account_id = crate::accounts::resolve_account(conn, input.account_id)?;
 
     let affected = conn.execute(
-        "UPDATE transactions SET type=?1, category_id=?2, amount_minor=?3, \
+        "UPDATE transactions SET type=?1, category_id=?2, account_id=?6, amount_minor=?3, \
          transaction_date=?4, note=?5, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') \
-         WHERE id=?6",
+         WHERE id=?7",
         params![
             input.tx_type,
             input.category_id,
             amount_minor,
             input.date,
             note,
+            account_id,
             id
         ],
     )?;
@@ -245,7 +269,7 @@ fn format_like(term: &str) -> String {
 }
 
 fn map_transaction(row: &Row<'_>) -> rusqlite::Result<Transaction> {
-    let amount_minor: i64 = row.get(6)?;
+    let amount_minor: i64 = row.get(8)?;
     Ok(Transaction {
         id: row.get(0)?,
         tx_type: row.get(1)?,
@@ -253,12 +277,14 @@ fn map_transaction(row: &Row<'_>) -> rusqlite::Result<Transaction> {
         category_name: row.get(3)?,
         icon: row.get(4)?,
         color: row.get(5)?,
+        account_id: row.get(6)?,
+        account_name: row.get(7)?,
         amount_minor,
         amount_rubles: amount_minor as f64 / 100.0,
-        date: row.get(7)?,
-        note: row.get(8)?,
-        created_at: row.get(9)?,
-        updated_at: row.get(10)?,
+        date: row.get(9)?,
+        note: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
     })
 }
 
@@ -274,6 +300,7 @@ mod tests {
             amount_rubles: amount.to_string(),
             date: "2026-12-10".to_string(),
             note: "тест".to_string(),
+            account_id: None,
         }
     }
 
@@ -330,6 +357,8 @@ mod tests {
                 amount_rubles: "100".into(),
                 date: "2026-12-01".into(),
                 note: "овощи".into(),
+
+                account_id: None,
             },
         )
         .unwrap();
@@ -341,6 +370,8 @@ mod tests {
                 amount_rubles: "300".into(),
                 date: "2026-11-15".into(),
                 note: "обед".into(),
+
+                account_id: None,
             },
         )
         .unwrap();
@@ -401,6 +432,8 @@ mod tests {
                 amount_rubles: "100".into(),
                 date: "2026-12-01".into(),
                 note: "Обед в кафе".into(),
+
+                account_id: None,
             },
         )
         .unwrap();

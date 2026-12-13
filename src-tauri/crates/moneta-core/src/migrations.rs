@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use crate::error::{MonetaError, MonetaResult};
 
 /// Номер текущей версии схемы.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Создаёт (или открывает) базу в указанном файле, применяет все недостающие
 /// миграции и включает внешние ключи. Вызывать один раз при старте приложения.
@@ -115,7 +115,70 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         apply: migrate_v2,
     },
+    Migration {
+        version: 3,
+        apply: migrate_v3,
+    },
 ];
+
+/// Схема v3: счета, переводы между счетами и привязка операций к счёту.
+///
+/// Существующие операции и правила достаются первому счёту («Наличные»):
+/// до v3 понятия счёта не существовало, и пользователь волен перенести
+/// историю на другие счета позже.
+fn migrate_v3(conn: &Connection) -> MonetaResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE accounts (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            name         TEXT NOT NULL UNIQUE,
+            icon         TEXT NOT NULL DEFAULT 'wallet',
+            color        TEXT NOT NULL DEFAULT 'green',
+            is_archived  INTEGER NOT NULL DEFAULT 0,
+            sort_order   INTEGER NOT NULL DEFAULT 0,
+            created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+
+        CREATE TABLE transfers (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            from_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            to_account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            amount_minor    INTEGER NOT NULL CHECK (amount_minor > 0),
+            transfer_date   TEXT NOT NULL,
+            note            TEXT NOT NULL DEFAULT '',
+            created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE INDEX idx_transfers_date ON transfers(transfer_date DESC, id DESC);
+        CREATE INDEX idx_transfers_from ON transfers(from_account_id);
+        CREATE INDEX idx_transfers_to ON transfers(to_account_id);
+        "#,
+    )?;
+
+    // Стартовые счета: «Наличные» — счёт по умолчанию для истории до v3.
+    conn.execute(
+        "INSERT INTO accounts (name, icon, color, sort_order) VALUES (?1, ?2, ?3, 1), (?4, ?5, ?6, 2)",
+        rusqlite::params!["Наличные", "wallet", "green", "Карта", "credit-card", "blue"],
+    )?;
+    let default_account: i64 = conn.query_row(
+        "SELECT id FROM accounts WHERE name = 'Наличные'",
+        [],
+        |r| r.get(0),
+    )?;
+
+    // ALTER TABLE с REFERENCES при включённых внешних ключах требует
+    // DEFAULT NULL, поэтому целостность account_id контролируется доменным
+    // слоем: create/update всегда проверяют существование счёта.
+    conn.execute_batch(&format!(
+        r#"
+        ALTER TABLE transactions ADD COLUMN account_id INTEGER NOT NULL DEFAULT {default_account};
+        ALTER TABLE recurring_transactions ADD COLUMN account_id INTEGER;
+        CREATE INDEX idx_transactions_account ON transactions(account_id);
+        CREATE INDEX idx_recurring_account ON recurring_transactions(account_id);
+        "#
+    ))?;
+    Ok(())
+}
 
 /// Схема v2: повторяющиеся операции (регулярные платежи) и цели накоплений.
 fn migrate_v2(conn: &Connection) -> MonetaResult<()> {
@@ -298,8 +361,8 @@ mod tests {
     #[test]
     fn v2_creates_recurring_and_goals() {
         let conn = open_in_memory().unwrap();
-        assert_eq!(read_user_version(&conn).unwrap(), 2);
-        for table in ["recurring_transactions", "goals"] {
+        assert_eq!(read_user_version(&conn).unwrap(), SCHEMA_VERSION);
+        for table in ["recurring_transactions", "goals", "accounts", "transfers"] {
             let exists: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
@@ -312,15 +375,116 @@ mod tests {
     }
 
     #[test]
+    fn v3_seeds_accounts_and_binds_history() {
+        let conn = open_in_memory().unwrap();
+        let accounts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(accounts, 2);
+        // Новая база: счета по умолчанию созданы миграцией.
+        let names: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT name FROM accounts ORDER BY sort_order")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(names, vec!["Наличные", "Карта"]);
+
+        // Операция без явного счёта попадает на счёт по умолчанию.
+        let food: i64 = conn
+            .query_row(
+                "SELECT id FROM categories WHERE name='Продукты'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let tx = crate::transactions::create(
+            &conn,
+            &crate::transactions::TransactionInput {
+                tx_type: "expense".into(),
+                category_id: food,
+                amount_rubles: "100".into(),
+                date: "2026-12-10".into(),
+                note: "".into(),
+                account_id: None,
+            },
+        )
+        .unwrap();
+        let account_name: String = conn
+            .query_row(
+                "SELECT a.name FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?1",
+                rusqlite::params![tx.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(account_name, "Наличные");
+    }
+
+    #[test]
     fn upgrade_from_v1_database() {
-        // База версии 1 обновляется до версии 2 без потери данных.
+        // База версии 1 (со схемой v1) обновляется до актуальной без потери данных.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.db");
         let conn = Connection::open(&path).unwrap();
+        migrate_v1(&conn).unwrap();
         conn.execute_batch("PRAGMA user_version = 1;").unwrap();
         drop(conn);
         let upgraded = open_and_migrate(&path).unwrap();
-        assert_eq!(read_user_version(&upgraded).unwrap(), 2);
+        assert_eq!(read_user_version(&upgraded).unwrap(), SCHEMA_VERSION);
+        // Все таблицы на месте после апгрейда.
+        for table in [
+            "categories",
+            "transactions",
+            "budgets",
+            "recurring_transactions",
+            "goals",
+            "accounts",
+        ] {
+            let exists: i64 = upgraded
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "таблица {table} должна существовать");
+        }
+    }
+
+    #[test]
+    fn upgrade_from_v2_keeps_history_on_default_account() {
+        // База версии 2 (без счетов) обновляется: операции сохраняются
+        // и относятся к счёту по умолчанию «Наличные».
+        let conn = Connection::open_in_memory().unwrap();
+        migrate_v1(&conn).unwrap();
+        migrate_v2(&conn).unwrap();
+        conn.execute_batch("PRAGMA user_version = 2;").unwrap();
+        let food: i64 = conn
+            .query_row(
+                "SELECT id FROM categories WHERE name='Продукты'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO transactions (type, category_id, amount_minor, transaction_date, note) \
+             VALUES ('expense', ?1, 10000, '2026-11-20', 'до счетов')",
+            rusqlite::params![food],
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), SCHEMA_VERSION);
+        let account_name: String = conn
+            .query_row(
+                "SELECT a.name FROM transactions t JOIN accounts a ON a.id = t.account_id \
+                 WHERE t.note = 'до счетов'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(account_name, "Наличные");
     }
 
     #[test]

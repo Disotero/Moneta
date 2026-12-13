@@ -4,6 +4,7 @@
 //! CLI, тесты, будущий сервер. Всё, что видит frontend, считается здесь
 //! и приходит из SQLite.
 
+pub mod accounts;
 pub mod analytics;
 pub mod backup;
 pub mod budget;

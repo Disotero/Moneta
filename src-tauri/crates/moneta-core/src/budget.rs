@@ -294,6 +294,8 @@ mod tests {
                 amount_rubles: amount.into(),
                 date: date.into(),
                 note: "".into(),
+
+                account_id: None,
             },
         )
         .unwrap();

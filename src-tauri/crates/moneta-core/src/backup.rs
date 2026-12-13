@@ -117,6 +117,8 @@ mod tests {
                 amount_rubles: amount.into(),
                 date: "2026-12-01".into(),
                 note: "".into(),
+
+                account_id: None,
             },
         )
         .unwrap();

@@ -17,6 +17,8 @@ export interface Transaction {
   category_name: string;
   icon: string;
   color: string;
+  account_id: number;
+  account_name: string;
   amount_minor: number;
   amount_rubles: number;
   date: string; // YYYY-MM-DD
@@ -31,6 +33,8 @@ export interface TransactionInput {
   amount_rubles: string; // строка, чтобы не терять точность через float IPC
   date: string;
   note: string;
+  /** Счёт операции; null — счёт по умолчанию. */
+  account_id?: number | null;
 }
 
 export interface TransactionFilter {
@@ -39,6 +43,48 @@ export interface TransactionFilter {
   type?: TxType;
   category_id?: number;
   search?: string;
+  account_id?: number;
+}
+
+// ---- Счета и переводы ----
+
+export interface Account {
+  id: number;
+  name: string;
+  icon: string;
+  color: string;
+  is_archived: boolean;
+  sort_order: number;
+  balance_minor: number;
+  balance_rubles: number;
+}
+
+export interface AccountInput {
+  name: string;
+  icon: string;
+  color: string;
+}
+
+export interface Transfer {
+  id: number;
+  from_account_id: number;
+  from_account_name: string;
+  to_account_id: number;
+  to_account_name: string;
+  amount_minor: number;
+  amount_rubles: number;
+  date: string; // YYYY-MM-DD
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TransferInput {
+  from_account_id: number;
+  to_account_id: number;
+  amount_rubles: string;
+  date: string;
+  note: string;
 }
 
 export interface Category {
@@ -139,6 +185,8 @@ export interface RecurringTransaction {
   category_name: string;
   icon: string;
   color: string;
+  account_id: number | null;
+  account_name: string | null;
   amount_minor: number;
   amount_rubles: number;
   note: string;
@@ -157,6 +205,8 @@ export interface RecurringInput {
   note: string;
   frequency: Frequency;
   start_date: string;
+  /** Счёт операции; null — счёт по умолчанию. */
+  account_id?: number | null;
 }
 
 // ---- Цели накоплений ----
@@ -247,6 +297,35 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 // ---- API ----
 
 export const api = {
+  // Счета и переводы
+  listAccounts(includeArchived: boolean = false): Promise<Account[]> {
+    return call('list_accounts', { includeArchived });
+  },
+  createAccount(input: AccountInput): Promise<Account> {
+    return call('create_account', { input });
+  },
+  updateAccount(id: number, input: AccountInput): Promise<Account> {
+    return call('update_account', { id, input });
+  },
+  deleteAccountCheck(id: number): Promise<DeleteCheck> {
+    return call('delete_account_check', { id });
+  },
+  deleteAccount(id: number): Promise<boolean> {
+    return call('delete_account', { id });
+  },
+  setAccountArchived(id: number, archived: boolean): Promise<Account> {
+    return call('set_account_archived', { id, archived });
+  },
+  createTransfer(input: TransferInput): Promise<Transfer> {
+    return call('create_transfer', { input });
+  },
+  listTransfers(): Promise<Transfer[]> {
+    return call('list_transfers');
+  },
+  deleteTransfer(id: number): Promise<boolean> {
+    return call('delete_transfer', { id });
+  },
+
   // Операции
   listTransactions(filter: TransactionFilter = {}): Promise<Transaction[]> {
     return call('list_transactions', { filter });
@@ -380,6 +459,10 @@ export const api = {
   },
   importCsvPreview(path: string): Promise<ImportPreview> {
     return call('import_csv_preview', { path });
+  },
+  /** Предпросмотр выписки банка (Т-Банк, Сбер, ДзенМани). */
+  importBankCsvPreview(path: string): Promise<ImportPreview> {
+    return call('import_bank_csv_preview', { path });
   },
   importCsvApply(preview: ImportPreview): Promise<ImportResult> {
     return call('import_csv_apply', { preview });

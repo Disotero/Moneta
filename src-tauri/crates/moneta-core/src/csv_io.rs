@@ -151,9 +151,14 @@ fn escape_field(value: &str) -> String {
 
 /// Парсит одну логическую строку CSV с учётом кавычек.
 ///
-/// Возвращает `None` для пустых строк. Разделитель — `;`, внутри кавычек
-/// разделители и переводы строк не считаются границами поля.
+/// Возвращает `None` для пустых строк. Внутри кавычек разделители и
+/// переводы строк не считаются границами поля.
 fn parse_csv_line(line: &str) -> Option<Vec<String>> {
+    parse_csv_line_with(line, ';')
+}
+
+/// То же с явным разделителем (для банковских выписок: `;`, `,` или таб).
+fn parse_csv_line_with(line: &str, delim: char) -> Option<Vec<String>> {
     if line.trim().is_empty() {
         return None;
     }
@@ -175,7 +180,7 @@ fn parse_csv_line(line: &str) -> Option<Vec<String>> {
             }
         } else if c == '"' && current.is_empty() {
             in_quotes = true;
-        } else if c == ';' {
+        } else if c == delim {
             fields.push(std::mem::take(&mut current));
         } else {
             current.push(c);
@@ -316,6 +321,9 @@ fn parse_row(
 
 /// Применяет проверенный импорт: создаёт недостающие категории и вставляет
 /// операции в одной транзакции. `rows` — результат `preview_import` (валидные).
+///
+/// Все импортируемые операции относятся к счёту по умолчанию; при желании их
+/// можно отнести к другому счёту уже после импорта.
 pub fn apply_import(
     conn: &Connection,
     rows: &[ValidRowDto],
@@ -324,6 +332,7 @@ pub fn apply_import(
     if rows.is_empty() {
         return Err(MonetaError::msg("Нет строк для импорта"));
     }
+    let default_account = crate::accounts::default_account_id(conn)?;
 
     conn.execute_batch("BEGIN")?;
     let result = (|| -> MonetaResult<ImportResult> {
@@ -361,8 +370,8 @@ pub fn apply_import(
         }
 
         let mut stmt = conn.prepare(
-            "INSERT INTO transactions (type, category_id, amount_minor, transaction_date, note) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO transactions (type, category_id, account_id, amount_minor, transaction_date, note) \
+             VALUES (?1, ?2, ?6, ?3, ?4, ?5)",
         )?;
         let mut imported = 0usize;
         for row in rows {
@@ -381,7 +390,8 @@ pub fn apply_import(
                 category_id,
                 row.amount_minor,
                 row.date,
-                row.note
+                row.note,
+                default_account
             ])?;
             imported += 1;
         }
@@ -408,6 +418,384 @@ fn default_icon_for(cat_type: &str) -> &'static str {
     } else {
         "ellipsis"
     }
+}
+
+// ---------- Импорт банковских выписок ----------
+
+/// Колонки выписки, распознанные по заголовку.
+#[derive(Debug)]
+struct BankColumnMap {
+    date: usize,
+    tx_type: Option<usize>,
+    amount: usize,
+    category: Option<usize>,
+    note: Option<usize>,
+}
+
+/// Нормализованное название колонки: нижний регистр без кавычек и пробелов.
+fn normalize_col(name: &str) -> String {
+    name.trim()
+        .trim_matches(|c| c == '"' || c == '«' || c == '»')
+        .trim()
+        .to_lowercase()
+}
+
+fn is_date_col(name: &str) -> bool {
+    name == "дата" || name.starts_with("дата") || name.starts_with("date")
+}
+
+fn is_type_col(name: &str) -> bool {
+    name.starts_with("тип") || name.starts_with("type")
+}
+
+fn is_amount_col(name: &str) -> bool {
+    name.starts_with("сумма") || name.starts_with("amount")
+}
+
+fn is_category_col(name: &str) -> bool {
+    name.starts_with("категория") || name.starts_with("category") || name.starts_with("группа")
+}
+
+fn is_note_col(name: &str) -> bool {
+    name.starts_with("описание")
+        || name.starts_with("комментарий")
+        || name.starts_with("назначение")
+        || name.starts_with("контрагент")
+        || name.starts_with("наименование")
+        || name.starts_with("получатель")
+        || name.starts_with("отправитель")
+        || name.starts_with("merchant")
+        || name.starts_with("description")
+}
+
+/// Определяет разделитель по первой непустой строке: `;`, затем таб, затем `,`.
+fn detect_delimiter(lines: &[&str]) -> char {
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if line.matches(';').count() > 0 {
+            return ';';
+        }
+        if line.matches('\t').count() > 0 {
+            return '\t';
+        }
+        if line.matches(',').count() > 0 {
+            return ',';
+        }
+        break;
+    }
+    ';'
+}
+
+/// Ищет строку заголовка среди первых строк файла.
+///
+/// Заголовком считается строка с колонками «дата», «сумма» и ещё хотя бы
+/// одной распознанной (тип/категория/описание). Возвращает карту колонок
+/// и индекс строки заголовка.
+fn find_bank_header(lines: &[&str], delim: char) -> Option<(BankColumnMap, usize)> {
+    for (idx, line) in lines.iter().take(8).enumerate() {
+        let Some(fields) = parse_csv_line_with(line, delim) else {
+            continue;
+        };
+        if fields.len() < 3 {
+            continue;
+        }
+        let mut date = None;
+        let mut tx_type = None;
+        let mut amount = None;
+        let mut category = None;
+        let mut note = None;
+        for (i, field) in fields.iter().enumerate() {
+            let name = normalize_col(field);
+            if is_date_col(&name) && date.is_none() {
+                date = Some(i);
+            } else if is_type_col(&name) && tx_type.is_none() {
+                tx_type = Some(i);
+            } else if is_amount_col(&name) && amount.is_none() {
+                amount = Some(i);
+            } else if is_category_col(&name) && category.is_none() {
+                category = Some(i);
+            } else if is_note_col(&name) && note.is_none() {
+                note = Some(i);
+            }
+        }
+        let matched = date.is_some() as u8
+            + tx_type.is_some() as u8
+            + amount.is_some() as u8
+            + category.is_some() as u8
+            + note.is_some() as u8;
+        if let (Some(date), Some(amount)) = (date, amount) {
+            if matched >= 3 {
+                return Some((
+                    BankColumnMap {
+                        date,
+                        tx_type,
+                        amount,
+                        category,
+                        note,
+                    },
+                    idx,
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Дата выписки: DD.MM.YYYY, DD/MM/YYYY или YYYY-MM-DD (со временем).
+/// Возвращает YYYY-MM-DD или None.
+fn parse_bank_date(raw: &str) -> Option<String> {
+    let value = raw.split_whitespace().next()?;
+    let parts: Vec<String> = value
+        .split(['.', '/', '-'])
+        .map(|part| part.chars().take_while(|c| c.is_ascii_digit()).collect())
+        .collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let (y, m, d) = if parts[0].len() == 4 {
+        (parts[0].clone(), parts[1].clone(), parts[2].clone())
+    } else {
+        (parts[2].clone(), parts[1].clone(), parts[0].clone())
+    };
+    let year: i32 = y.parse().ok()?;
+    let month: u32 = m.parse().ok()?;
+    let day: u32 = d.parse().ok()?;
+    if year < 1900 || !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    let iso = format!("{year:04}-{month:02}-{day:02}");
+    crate::validation::validate_date(&iso).ok()?;
+    Some(iso)
+}
+
+/// Сумма выписки со знаком: «-350,00», «+1 234.56 ₽», «(500,00)».
+/// Возвращает копейки (отрицательные для списаний) или None.
+fn parse_bank_amount(raw: &str) -> Option<i64> {
+    let text: String = raw.trim().replace([' ', '\u{a0}'], "");
+    if text.is_empty() {
+        return None;
+    }
+    let negative = text.starts_with('-')
+        || text.starts_with('\u{2212}')
+        || text.starts_with('(')
+        || text.starts_with("−");
+    let body = text.trim_start_matches(['-', '+', '\u{2212}', '−', '(', ')']);
+    let numeric: String = body
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '.')
+        .collect();
+    let normalized = numeric.replace(',', ".");
+    let mut parts = normalized.split('.');
+    let whole = parts.next().unwrap_or_default();
+    let frac = parts.next().unwrap_or_default();
+    if parts.next().is_some() || (whole.is_empty() && frac.is_empty()) {
+        return None;
+    }
+    let whole_value: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
+    let frac_digits: String = frac.chars().take(2).collect();
+    let frac_value: i64 = if frac_digits.is_empty() {
+        0
+    } else {
+        format!("{frac_digits}0")[..2].parse().ok()?
+    };
+    let minor = whole_value
+        .checked_mul(100)
+        .and_then(|v| v.checked_add(frac_value))?;
+    if minor <= 0 || minor > 10_000_000_000 {
+        return None;
+    }
+    Some(if negative { -minor } else { minor })
+}
+
+/// Тип операции: по колонке «Тип операции», иначе по знаку суммы.
+fn bank_tx_type(type_cell: Option<&str>, amount_minor: i64) -> String {
+    let lowered = type_cell
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    if let Some(value) = lowered {
+        let income = [
+            "пополнение",
+            "зачисление",
+            "поступление",
+            "возврат",
+            "credit",
+            "кредит",
+        ];
+        let expense = ["списание", "оплата", "покупка", "debit", "дебет", "перевод"];
+        if income.iter().any(|k| value.contains(k)) {
+            return "income".into();
+        }
+        if expense.iter().any(|k| value.contains(k)) {
+            return "expense".into();
+        }
+        // Нераспознанное значение колонки — решает знак суммы.
+    }
+    if amount_minor > 0 {
+        "income".into()
+    } else {
+        "expense".into()
+    }
+}
+
+/// Разобранная строка выписки.
+struct BankRow {
+    date: String,
+    tx_type: String,
+    category: String,
+    note: String,
+    amount_minor: i64,
+}
+
+/// Строка с распознанным заголовком.
+fn parse_bank_row_header(fields: &[String], map: &BankColumnMap) -> Result<BankRow, String> {
+    let date_raw = fields.get(map.date).cloned().unwrap_or_default();
+    let date = parse_bank_date(&date_raw)
+        .ok_or_else(|| format!("дата не распознана: «{}»", date_raw.trim()))?;
+    let amount_raw = fields.get(map.amount).cloned().unwrap_or_default();
+    let amount_minor = parse_bank_amount(&amount_raw)
+        .ok_or_else(|| format!("сумма не распознана: «{}»", amount_raw.trim()))?;
+    let tx_type = bank_tx_type(
+        map.tx_type.and_then(|i| fields.get(i)).map(String::as_str),
+        amount_minor,
+    );
+    let category = sanitize_bank_category(map.category.and_then(|i| fields.get(i)));
+    let note = map
+        .note
+        .and_then(|i| fields.get(i))
+        .map(|s| crate::validation::sanitize_note(s))
+        .unwrap_or_default();
+    Ok(BankRow {
+        date,
+        tx_type,
+        category,
+        note,
+        amount_minor: amount_minor.abs(),
+    })
+}
+
+/// Классический формат Т-Банка без заголовка:
+/// `Дата;Время;Категория;MCC;Описание;Сумма;Валюта`.
+fn parse_bank_row_positional(fields: &[String]) -> Result<BankRow, String> {
+    if fields.len() < 6 {
+        return Err(format!(
+            "неизвестный формат строки: ожидалось 6+ колонок, найдено {}",
+            fields.len()
+        ));
+    }
+    let date = parse_bank_date(&fields[0])
+        .ok_or_else(|| format!("дата не распознана: «{}»", fields[0].trim()))?;
+    let amount_minor = parse_bank_amount(&fields[5])
+        .ok_or_else(|| format!("сумма не распознана: «{}»", fields[5].trim()))?;
+    let tx_type = bank_tx_type(None, amount_minor);
+    Ok(BankRow {
+        date,
+        tx_type,
+        category: sanitize_bank_category(fields.get(2)),
+        note: crate::validation::sanitize_note(fields.get(4).map(String::as_str).unwrap_or("")),
+        amount_minor: amount_minor.abs(),
+    })
+}
+
+/// Категория из выписки: пустая превращается в «Импорт из банка».
+fn sanitize_bank_category(cell: Option<&String>) -> String {
+    let trimmed = cell
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Импорт из банка");
+    trimmed.chars().take(60).collect()
+}
+
+/// Предпросмотр импорта выписки банка (CSV в UTF-8). Ничего не пишет в базу.
+///
+/// Поддерживаются форматы с заголовком, где колонки распознаются по
+/// названиям («Дата операции», «Сумма», «Категория», «Описание», «Тип
+/// операции» — как в выписках Т-Банка, Сбера, ДзенМани), и классический
+/// формат Т-Банка без заголовка. Доход/расход определяется колонкой
+/// «Тип операции» («Пополнение»/«Списание») или знаком суммы. Категории
+/// сопоставляются с существующими по названию без учёта регистра,
+/// отсутствующие создаются при применении.
+pub fn preview_bank_import(conn: &Connection, path: &Path) -> MonetaResult<ImportPreview> {
+    let bytes = std::fs::read(path)?;
+    let text = decode_utf8(&bytes)?;
+    let existing = existing_categories(conn)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let delim = detect_delimiter(&lines);
+
+    // Строки до заголовка — титульные: пропускаем.
+    let (header, start) = match find_bank_header(&lines, delim) {
+        Some((map, idx)) => (Some(map), idx + 1),
+        None => (None, 0),
+    };
+
+    let mut valid_rows = Vec::new();
+    let mut errors = Vec::new();
+    let mut new_categories = Vec::new();
+
+    for (offset, line) in lines.iter().enumerate().skip(start) {
+        let line_no = offset + 1;
+        let Some(fields) = parse_csv_line_with(line, delim) else {
+            continue;
+        };
+        let parsed = match &header {
+            Some(map) => parse_bank_row_header(&fields, map),
+            None => parse_bank_row_positional(&fields),
+        };
+        match parsed {
+            Ok(row) => {
+                let key = (row.category.to_lowercase(), row.tx_type.clone());
+                let needed = if existing.contains(&key) {
+                    None
+                } else {
+                    Some(NewCategory {
+                        name: row.category.clone(),
+                        cat_type: row.tx_type.clone(),
+                    })
+                };
+                if let Some(new_cat) = needed {
+                    if !new_categories.contains(&new_cat) {
+                        new_categories.push(new_cat);
+                    }
+                }
+                valid_rows.push(ValidRowDto {
+                    tx_type: row.tx_type,
+                    category_name: row.category,
+                    amount_minor: row.amount_minor,
+                    amount_rubles: row.amount_minor as f64 / 100.0,
+                    date: row.date,
+                    note: row.note,
+                });
+            }
+            Err(message) => errors.push(RowError {
+                line: line_no,
+                message,
+            }),
+        }
+    }
+
+    if valid_rows.is_empty() {
+        let detail = if errors.is_empty() {
+            "строки с операциями не найдены".to_string()
+        } else {
+            format!("не распознана ни одна операция (ошибок: {})", errors.len())
+        };
+        return Err(MonetaError::msg(format!(
+            "Не удалось разобрать выписку: {detail}. \
+             Проверьте, что это CSV-выписка банка (Т-Банк, Сбер, ДзенМани) в кодировке UTF-8."
+        )));
+    }
+
+    Ok(ImportPreview {
+        valid_rows,
+        errors,
+        new_categories,
+    })
 }
 
 #[cfg(test)]
@@ -440,6 +828,8 @@ mod tests {
                 amount_rubles: "1250.50".into(),
                 date: "2026-12-10".into(),
                 note: "хлеб; молоко \"Свежее\"".into(),
+
+                account_id: None,
             },
         )
         .unwrap();
@@ -592,6 +982,8 @@ mod tests {
                     amount_rubles: "100".into(),
                     date: date.into(),
                     note: "".into(),
+
+                    account_id: None,
                 },
             )
             .unwrap();
@@ -618,5 +1010,125 @@ mod tests {
         let preview = preview_import(&conn, &path).unwrap();
         assert_eq!(preview.valid_rows.len(), 1);
         assert_eq!(preview.valid_rows[0].amount_rubles, 100.5);
+    }
+
+    // ---------- Банковские выписки ----------
+
+    #[test]
+    fn bank_import_tbank_classic_with_header() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Классический формат Т-Банка: минус — расход, плюс — доход.
+        let csv = "Дата;Время;Категория;MCC;Описание;Сумма;Валюта\n\
+                   05.12.2026;12:34:56;Супермаркеты;5411;ПЯТЁРОЧКА 22;-350,00;RUB\n\
+                   05.12.2026;09:10:00;Кафе;5812;КОФЕЙНЯ;−280;RUB\n\
+                   05.12.2026;08:00:00;Переводы;0;Пополнение;+5000,00;RUB\n";
+        let path = write_csv(&dir, "tbank.csv", csv);
+        let preview = preview_bank_import(&conn, &path).unwrap();
+        assert!(preview.errors.is_empty());
+        assert_eq!(preview.valid_rows.len(), 3);
+        assert_eq!(preview.valid_rows[0].tx_type, "expense");
+        assert_eq!(preview.valid_rows[0].amount_minor, 35_000);
+        assert_eq!(preview.valid_rows[0].date, "2026-12-05");
+        assert_eq!(preview.valid_rows[0].note, "ПЯТЁРОЧКА 22");
+        // «Кафе» совпадает с существующей категорией, остальные — новые.
+        assert_eq!(preview.new_categories.len(), 2);
+        // Применение создаёт новые категории и операции на счёте по умолчанию.
+        let result = apply_import(&conn, &preview.valid_rows, &preview.new_categories).unwrap();
+        assert_eq!(result.imported, 3);
+        let account_name: String = conn
+            .query_row(
+                "SELECT a.name FROM transactions t JOIN accounts a ON a.id = t.account_id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(account_name, "Наличные");
+    }
+
+    #[test]
+    fn bank_import_sber_style_header_and_type_column() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Формат с «Тип операции»: слово важнее знака суммы.
+        let csv = "Дата операции;Дата платежа;Номер карты;Статус;Сумма операции;Валюта;Сумма в рублях;Тип операции;Категория;MCC;Описание\n\
+                   01.12.2026;01.12.2026;**** 1234;SUCCESS;-1500,00;RUB;1500,00;Списание;Продукты;5411;ПЕРЕКРЁСТОК\n\
+                   02.12.2026;02.12.2026;**** 1234;SUCCESS;30000,00;RUB;30000,00;Пополнение;Зарплата;0;Перевод от работодателя\n";
+        let path = write_csv(&dir, "sber.csv", csv);
+        let preview = preview_bank_import(&conn, &path).unwrap();
+        assert!(preview.errors.is_empty());
+        assert_eq!(preview.valid_rows.len(), 2);
+        assert_eq!(preview.valid_rows[0].tx_type, "expense");
+        assert_eq!(preview.valid_rows[1].tx_type, "income");
+        assert_eq!(preview.valid_rows[1].amount_minor, 3_000_000);
+        // «Продукты» и «Зарплата» уже есть — новые категории не нужны.
+        assert!(preview.new_categories.is_empty());
+    }
+
+    #[test]
+    fn bank_import_positional_without_header() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Без заголовка: классическая раскладка Т-Банка по позициям.
+        let csv = "05.12.2026;12:34;Продукты;5411;МАГАЗИН;-100,50;RUB\n06.12.2026;10:00;Транспорт;4121;ТАКСИ;-250;RUB\n";
+        let path = write_csv(&dir, "noheader.csv", csv);
+        let preview = preview_bank_import(&conn, &path).unwrap();
+        assert!(preview.errors.is_empty());
+        assert_eq!(preview.valid_rows.len(), 2);
+        assert_eq!(preview.valid_rows[0].category_name, "Продукты");
+        assert_eq!(preview.valid_rows[1].amount_minor, 25_000);
+    }
+
+    #[test]
+    fn bank_import_reports_bad_rows() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let csv = "Дата;Время;Категория;MCC;Описание;Сумма;Валюта\n\
+                   05.13.2026;12:00;Кафе;5812;КОФЕ;-100;RUB\n\
+                   05.12.2026;12:00;Кафе;5812;КОФЕ;сто рублей;RUB\n\
+                   05.12.2026;12:00;Кафе;5812;КОФЕ;-100;RUB\n";
+        let path = write_csv(&dir, "bad-bank.csv", csv);
+        let preview = preview_bank_import(&conn, &path).unwrap();
+        assert_eq!(preview.valid_rows.len(), 1);
+        assert_eq!(preview.errors.len(), 2);
+        assert_eq!(preview.errors[0].line, 2);
+        assert!(preview.errors[1].message.contains("сумма"));
+    }
+
+    #[test]
+    fn bank_import_skips_title_lines_and_empty_files_fail() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // Титульные строки банков до заголовка пропускаются.
+        let csv = "Отчёт по карте\nНикаких данных тут\nДата;Категория;Описание;Сумма\n05.12.2026;Кафе;КОФЕ;-100\n";
+        let path = write_csv(&dir, "titled.csv", csv);
+        let preview = preview_bank_import(&conn, &path).unwrap();
+        assert_eq!(preview.valid_rows.len(), 1);
+
+        // Файл без операций — понятная ошибка.
+        let empty = write_csv(&dir, "empty.csv", "какой-то текст\nбез колонок\n");
+        assert!(preview_bank_import(&conn, &empty).is_err());
+    }
+
+    #[test]
+    fn bank_amount_and_date_parsing() {
+        assert_eq!(parse_bank_amount("-350,00"), Some(-35_000));
+        assert_eq!(parse_bank_amount("+1 234.56"), Some(123_456));
+        assert_eq!(parse_bank_amount("(500,00)"), Some(-50_000));
+        assert_eq!(parse_bank_amount("−280"), Some(-28_000));
+        assert_eq!(parse_bank_amount("0,00"), None);
+        assert_eq!(parse_bank_amount("abc"), None);
+        assert_eq!(parse_bank_date("05.12.2026"), Some("2026-12-05".into()));
+        assert_eq!(
+            parse_bank_date("05.12.2026 12:34:56"),
+            Some("2026-12-05".into())
+        );
+        assert_eq!(
+            parse_bank_date("2026-12-05T10:00"),
+            Some("2026-12-05".into())
+        );
+        assert_eq!(parse_bank_date("05/12/2026"), Some("2026-12-05".into()));
+        assert_eq!(parse_bank_date("32.12.2026"), None);
+        assert_eq!(parse_bank_date(""), None);
     }
 }

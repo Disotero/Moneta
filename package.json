@@ -1,7 +1,7 @@
 {
   "name": "moneta",
   "private": true,
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Moneta — компактное приложение для учёта личных финансов (Tauri + Rust + SQLite)",
   "type": "module",
   "scripts": {

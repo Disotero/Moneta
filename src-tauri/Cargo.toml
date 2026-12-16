@@ -4,7 +4,7 @@ members = ["crates/moneta-core"]
 
 [package]
 name = "moneta"
-version = "1.4.1"
+version = "1.4.2"
 description = "Moneta — компактное приложение для учёта личных финансов"
 edition = "2021"
 

@@ -157,19 +157,43 @@ pub fn create(conn: &Connection, input: &RecurringInput) -> MonetaResult<Recurri
     get_by_id(conn, conn.last_insert_rowid())
 }
 
-/// Изменяет правило; следующая дата пересчитывается от нового начала.
+/// Изменяет правило. Дата следующего списания не откатывается к дате
+/// начала: правка суммы или категории не создаёт пропущенные операции
+/// задним числом. При смене частоты следующая дата считается вперёд от
+/// уже назначенной (и не раньше нового начала), а не заново от начала.
 pub fn update(
     conn: &Connection,
     id: i64,
     input: &RecurringInput,
+    today: &str,
 ) -> MonetaResult<RecurringTransaction> {
     validate_input(conn, input)?;
+    validation::validate_date(today)?;
+    let existing = get_by_id(conn, id)?;
     let amount_minor = validation::parse_amount(&input.amount_rubles)?;
     let note = validation::sanitize_note(&input.note);
+
+    let next_date = if existing.frequency == input.frequency {
+        // Частота прежняя: расписание не меняется вовсе — правка суммы
+        // или категории не должна двигать дату следующего списания.
+        existing.next_date.clone()
+    } else {
+        // Частота новая: идём вперёд от уже назначенной даты (и не раньше
+        // нового начала), пропущенные даты не восполняются.
+        let mut next = existing.next_date.clone();
+        if next.as_str() < input.start_date.as_str() {
+            next = input.start_date.clone();
+        }
+        while next.as_str() <= today {
+            next = advance_date(&next, &input.frequency)?;
+        }
+        next
+    };
+
     let affected = conn.execute(
         "UPDATE recurring_transactions SET type=?1, category_id=?2, amount_minor=?3, \
-         note=?4, frequency=?5, start_date=?6, next_date=?6, account_id=?7, \
-         updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?8",
+         note=?4, frequency=?5, start_date=?6, next_date=?7, account_id=?8, \
+         updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?9",
         params![
             input.tx_type,
             input.category_id,
@@ -177,6 +201,7 @@ pub fn update(
             note,
             input.frequency,
             input.start_date,
+            next_date,
             input.account_id,
             id
         ],
@@ -403,14 +428,21 @@ mod tests {
         let paused = set_active(&conn, rule.id, false, None).unwrap();
         assert!(!paused.is_active);
 
+        // Правка при приостановленном правиле: частота меняется, дата
+        // следующего списания пересчитывается вперёд от прежнего расписания
+        // (2026-12-01 → ближайшая будущая дата с недельной частотой).
         let updated = update(
             &conn,
             rule.id,
             &input("expense", food, "3500", "weekly", "2026-12-15"),
+            "2026-12-10",
         )
         .unwrap();
         assert_eq!(updated.amount_minor, 350_000);
         assert_eq!(updated.frequency, "weekly");
+        // 2026-12-01 уже наступила к 2026-12-10: считаем вперёд от неё
+        // недельными шагами → первое будущее списание 2026-12-15+ … нет:
+        // от 01.12 шагами по 7 дней: 08.12, 15.12 — 15.12 > 10.12, стоп.
         assert_eq!(updated.next_date, "2026-12-15");
         // Частота обновилась, но правило так и осталось приостановленным.
         assert!(!updated.is_active);
@@ -503,5 +535,55 @@ mod tests {
         assert_eq!(advance_date("2026-12-01", "yearly").unwrap(), "2027-12-01");
         assert_eq!(advance_date("2026-01-31", "monthly").unwrap(), "2026-02-28");
         assert_eq!(advance_date("2024-01-31", "monthly").unwrap(), "2024-02-29");
+    }
+
+    /// Д-1: правка правила не откатывает дату следующего списания и не
+    /// создаёт операции задним числом за пропущенные месяцы.
+    #[test]
+    fn edit_does_not_backfill_or_rewind_next_date() {
+        let conn = open_in_memory().unwrap();
+        let food = category(&conn, "Продукты");
+        // Правило с 1 сентября, операции за сентябрь–ноябрь уже созданы.
+        let rule = create(
+            &conn,
+            &input("expense", food, "3000", "monthly", "2026-09-01"),
+        )
+        .unwrap();
+        materialize_due(&conn, "2026-11-15").unwrap(); // сен, окт, ноя
+        let next_before = list(&conn).unwrap()[0].next_date.clone();
+        assert_eq!(next_before, "2026-12-01");
+
+        // Пользователь правит сумму и категорию (частота та же):
+        // дата следующего списания не должна сдвинуться к дате начала.
+        let updated = update(
+            &conn,
+            rule.id,
+            &input("expense", food, "3500", "monthly", "2026-09-01"),
+            "2026-11-15",
+        )
+        .unwrap();
+        assert_eq!(updated.next_date, "2026-12-01");
+        // materialize не создаёт ничего нового до наступления даты.
+        assert_eq!(materialize_due(&conn, "2026-11-30").unwrap(), 0);
+
+        // Смена частоты: считаем вперёд от текущего расписания, не назад.
+        let switched = update(
+            &conn,
+            rule.id,
+            &input("expense", food, "3500", "weekly", "2026-09-01"),
+            "2026-11-15",
+        )
+        .unwrap();
+        // От 2026-12-01 назад к последней наступившей недельной дате:
+        // ближайшее будущее после 15.11 при шаге от 01.12 — 2026-12-01
+        // уже в будущем, поэтому остаётся как есть.
+        assert_eq!(switched.next_date, "2026-12-01");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            count, 3,
+            "правка не должна создавать операции задним числом"
+        );
     }
 }

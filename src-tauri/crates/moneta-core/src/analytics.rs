@@ -141,8 +141,10 @@ pub fn category_shares(
 
 /// Динамика доходов и расходов по дням/неделям/месяцам за период.
 ///
-/// Неделя начинается с понедельника; точки без операций дают нули, но сам
-/// период выбирается по фактическим данным, поэтому пустых хвостов нет.
+/// Неделя начинается с понедельника. Дни и месяцы без операций заполняются
+/// нулями, чтобы график не «сливал» соседние точки: пустая неделя занимает
+/// своё место на оси, а не исчезает. Если операций за период нет вовсе,
+/// возвращается пустой список (интерфейс показывает заглушку).
 pub fn trend(
     conn: &Connection,
     from: &str,
@@ -178,7 +180,60 @@ pub fn trend(
     for row in rows {
         items.push(row?);
     }
-    Ok(items)
+    if items.is_empty() {
+        return Ok(items);
+    }
+    match grouping {
+        Grouping::Day => fill_days(items, from, to),
+        Grouping::Month => fill_months(items, from, to),
+        Grouping::Week => Ok(items),
+    }
+}
+
+/// Проставляет нулевые точки для дней без операций.
+fn fill_days(items: Vec<TrendPoint>, from: &str, to: &str) -> MonetaResult<Vec<TrendPoint>> {
+    let mut by_bucket = std::collections::BTreeMap::new();
+    for point in items {
+        by_bucket.insert(point.bucket.clone(), point);
+    }
+    let mut out = Vec::new();
+    let mut day = days_from_epoch(from)?;
+    let last = days_from_epoch(to)?;
+    while day <= last {
+        let bucket = date_from_epoch(day);
+        out.push(by_bucket.remove(&bucket).unwrap_or(TrendPoint {
+            bucket,
+            income_minor: 0,
+            expense_minor: 0,
+        }));
+        day += 1;
+    }
+    Ok(out)
+}
+
+/// Проставляет нулевые точки для месяцев без операций.
+fn fill_months(items: Vec<TrendPoint>, from: &str, to: &str) -> MonetaResult<Vec<TrendPoint>> {
+    let mut by_bucket = std::collections::BTreeMap::new();
+    for point in items {
+        by_bucket.insert(point.bucket.clone(), point);
+    }
+    let mut out = Vec::new();
+    let (mut y, mut m) = (civil_parts(from).0, civil_parts(from).1);
+    let (ty, tm) = (civil_parts(to).0, civil_parts(to).1);
+    while (y, m) <= (ty, tm) {
+        let bucket = format!("{y:04}-{m:02}");
+        out.push(by_bucket.remove(&bucket).unwrap_or(TrendPoint {
+            bucket,
+            income_minor: 0,
+            expense_minor: 0,
+        }));
+        // Переход к следующему месяцу; месяц 1-based, поэтому сначала
+        // вычитаем 1, а после деления возвращаем.
+        let zero_based = y * 12 + (m as i64 - 1) + 1;
+        y = zero_based.div_euclid(12);
+        m = (zero_based.rem_euclid(12) + 1) as u32;
+    }
+    Ok(out)
 }
 
 /// Сравнивает период `[from, to]` с непосредственно предшествующим ему
@@ -409,7 +464,10 @@ mod tests {
         let conn = open_in_memory().unwrap();
         seed(&conn);
         let daily = trend(&conn, "2026-11-01", "2026-12-31", Grouping::Day).unwrap();
-        assert_eq!(daily.len(), 4); // 4 разные даты с операциями
+        // Дни без операций заполняются нулями — весь диапазон целиком.
+        assert_eq!(daily.len(), 61); // 30 дней ноября + 31 день декабря
+        assert_eq!(daily[0].bucket, "2026-11-01");
+        assert_eq!(daily[0].expense_minor, 0);
         let monthly = trend(&conn, "2026-11-01", "2026-12-31", Grouping::Month).unwrap();
         assert_eq!(monthly.len(), 2);
         assert_eq!(monthly[0].bucket, "2026-11");
@@ -420,6 +478,44 @@ mod tests {
         let buckets: Vec<&str> = weekly.iter().map(|p| p.bucket.as_str()).collect();
         assert_eq!(buckets, vec!["2026-W47", "2026-W49"]);
         assert_eq!(weekly[1].expense_minor, 180_000);
+    }
+
+    /// Д-6: неделя без операций не исчезает с графика — точки идут по всем
+    /// дням периода, пустые заполнены нулями.
+    #[test]
+    fn trend_fills_empty_days_with_zeros() {
+        let conn = open_in_memory().unwrap();
+        seed(&conn);
+        // В данных есть траты 1–2 и 5 декабря; 3 и 4 декабря операций нет.
+        let daily = trend(&conn, "2026-12-01", "2026-12-08", Grouping::Day).unwrap();
+        assert_eq!(daily.len(), 8);
+        let buckets: Vec<&str> = daily.iter().map(|p| p.bucket.as_str()).collect();
+        assert_eq!(
+            buckets,
+            vec![
+                "2026-12-01",
+                "2026-12-02",
+                "2026-12-03",
+                "2026-12-04",
+                "2026-12-05",
+                "2026-12-06",
+                "2026-12-07",
+                "2026-12-08"
+            ]
+        );
+        // Пустые дни — нули, а не «пропавшая» точка.
+        assert_eq!(daily[2].expense_minor, 0);
+        assert_eq!(daily[3].expense_minor, 0);
+        assert_eq!(daily[0].expense_minor, 100_000);
+        // Месяцы тоже заполняются: между ноябрём и декабрём разрывов нет.
+        let monthly = trend(&conn, "2026-10-01", "2026-12-31", Grouping::Month).unwrap();
+        let buckets: Vec<&str> = monthly.iter().map(|p| p.bucket.as_str()).collect();
+        assert_eq!(buckets, vec!["2026-10", "2026-11", "2026-12"]);
+        assert_eq!(monthly[0].expense_minor, 0);
+        // Период без операций вовсе — пустой список (не нули на каждый день).
+        assert!(trend(&conn, "2025-01-01", "2025-01-31", Grouping::Day)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

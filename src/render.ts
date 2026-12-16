@@ -8,13 +8,17 @@
 
 import type { Account, CategoryShare, Goal, PeriodTotals, Transaction, Transfer, TrendPoint } from './services/api';
 import { api } from './services/api';
-import { analyticsRange, currentMonth, formatDate, monthBounds, money, percent, previousAnalyticsRange, shortBucketLabel, signedMoney, todayIso } from './format';
+import { analyticsRange, currentMonth, formatDate, monthBounds, money, percent, previousAnalyticsRange, shiftMonth, shortBucketLabel, signedMoney, todayIso } from './format';
 import { allTimeTotals, budgetFor, categoryBudgetsFor, sharesFor, store, totalsFor, trendFor, visibleCategories } from './store';
 import { $, $$, emptyState, escapeHtml, renderIcons } from './ui';
 import { animateProgress, countUp, staggerIn } from './motion';
 import { dayBudgetInsight, forecastInsight, insightMarkup, runwayInsight, upcomingThisMonth } from './insights';
 
 const COLOR_VARS = ['green', 'blue', 'purple', 'orange', 'red'] as const;
+
+/** Месяц тепловой карты (Д-7): пользователь может листать назад, */
+/** чтобы посмотреть прошлые месяцы, и вперёд — до текущего. */
+let heatmapMonth = currentMonth();
 
 /** Цвет иконки операции — из категории, с мягкой подложкой. */
 function iconStyle(color: string): string {
@@ -75,6 +79,7 @@ export async function renderHome(): Promise<void> {
   staggerIn(recentBox);
 
   await renderHomeGoals();
+  await renderHomeDebts();
   renderIcons();
 }
 
@@ -121,7 +126,7 @@ async function renderHomeInsights(): Promise<void> {
   box.innerHTML = parts.join('');
 }
 
-/** Платёжный календарь: регулярные платежи до конца месяца. */
+/** Платёжный календарь: регулярные списания месяца; доходы — отдельной строкой. */
 async function renderHomePayments(): Promise<void> {
   const section = $('#paymentsSection');
   const panel = $('#paymentsPanel');
@@ -133,22 +138,31 @@ async function renderHomePayments(): Promise<void> {
     return;
   }
   section.classList.remove('hidden');
-  const total = upcoming.reduce((s, r) => s + r.amount_minor, 0);
+  // Д-2: в сумму «до конца месяца» входят только расходы; регулярные
+  // доходы показываются своей строкой и в итог не подмешиваются.
+  const payments = upcoming.filter((r) => r.type === 'expense');
+  const incomes = upcoming.filter((r) => r.type === 'income');
+  const total = payments.reduce((s, r) => s + r.amount_minor, 0);
+  const incomeTotal = incomes.reduce((s, r) => s + r.amount_minor, 0);
   const rows = upcoming
     .slice(0, 4)
     .map((r) => {
-      const due = r.next_date === today ? 'payment-due' : daysUntil(r.next_date, today) <= 3 ? 'payment-soon' : '';
+      const due = r.next_date === today ? 'payment-due' : r.type === 'expense' && daysUntil(r.next_date, today) <= 3 ? 'payment-soon' : '';
       const label = r.next_date === today ? 'сегодня' : formatDate(r.next_date);
+      const sign = r.type === 'income' ? 'positive' : '';
       return `<div class="payment-row">
         <span class="transaction-icon" style="${iconStyle(r.color)}"><i data-lucide="${escapeHtml(r.icon)}"></i></span>
         <span class="payment-info"><b>${escapeHtml(r.category_name)}</b><small>${label}${r.note ? ` · ${escapeHtml(r.note)}` : ''}</small></span>
-        <strong class="payment-amount ${due}">${money(r.amount_rubles)}</strong>
+        <strong class="payment-amount ${due} ${sign}">${r.type === 'income' ? '+' : ''}${money(r.amount_rubles)}</strong>
       </div>`;
     })
     .join('');
-  panel.innerHTML = `<div class="payments-header"><h2>Регулярные платежи</h2><b>${money(total / 100)}</b></div>${rows}${
+  panel.innerHTML = `${rows}${
     upcoming.length > 4 ? `<div class="payment-row"><span class="payment-info"><small>…и ещё ${upcoming.length - 4} в этом месяце</small></span></div>` : ''
-  }`;
+  }<div class="payments-header payments-total">
+    ${payments.length ? `<b>Расходы: ${money(total / 100)}</b>` : ''}
+    ${incomes.length ? `<b class="positive">Доходы: +${money(incomeTotal / 100)}</b>` : ''}
+  </div>`;
 }
 
 /** Цели накоплений на главной: до 3 целей с прогрессом. */
@@ -167,6 +181,47 @@ export async function renderHomeGoals(): Promise<void> {
     .join('');
   box.querySelectorAll<HTMLElement>('.progress-track i').forEach((fill, i) => {
     animateProgress(fill, Math.min(100, goals[i]?.percent ?? 0));
+  });
+}
+
+/** Долги и вклады на главной: до 3 записей с прогрессом погашения. */
+export async function renderHomeDebts(): Promise<void> {
+  const debts = await api.listDebts().catch(() => []);
+  const section = $('#debtsSection');
+  if (!debts.length) {
+    section.classList.add('hidden');
+    return;
+  }
+  section.classList.remove('hidden');
+  const box = $('#homeDebts');
+  box.innerHTML = debts
+    .slice(0, 3)
+    .map((d) => {
+      const progress = d.principal_minor > 0
+        ? Math.min(100, Math.round((d.paid_principal_minor / d.principal_minor) * 100))
+        : 0;
+      const isCredit = d.kind === 'credit';
+      const sub = isCredit
+        ? `Остаток ${money(d.remaining_rubles)} из ${money(d.principal_rubles)}${d.is_closed ? ' · погашен' : ''}`
+        : `Вклад ${money(d.principal_rubles)} · проценты ${money(d.accrued_interest_minor / 100)}${d.is_closed ? ' · закрыт' : ''}`;
+      return `<article class="goal-row debt-row-home ${d.is_closed ? 'goal-done' : ''}" data-id="${d.id}">
+        <span class="transaction-icon" style="${iconStyle(d.color)}"><i data-lucide="${escapeHtml(d.icon)}"></i></span>
+        <div class="goal-info">
+          <b>${escapeHtml(d.name)}</b>
+          <small>${sub}</small>
+          <div class="progress-track"><i style="${isCredit ? '' : 'background:var(--green)'}"></i></div>
+        </div>
+        <strong class="goal-percent">${isCredit ? (d.is_closed ? '✓' : `${progress}%`) : `${d.annual_rate_percent.toFixed(1).replace('.', ',')}%`}</strong>
+      </article>`;
+    })
+    .join('');
+  box.querySelectorAll<HTMLElement>('.progress-track i').forEach((fill, i) => {
+    const d = debts[i];
+    if (!d) return;
+    const progress = d.principal_minor > 0
+      ? Math.min(100, (d.paid_principal_minor / d.principal_minor) * 100)
+      : 0;
+    animateProgress(fill, progress);
   });
 }
 
@@ -253,10 +308,10 @@ export async function renderAnalytics(
   renderIcons();
 }
 
-/** Тепловая карта расходов текущего месяца. */
+/** Тепловая карта расходов выбранного месяца. */
 async function renderHeatmap(): Promise<void> {
   const panel = $('#heatmapPanel');
-  const month = currentMonth();
+  const month = heatmapMonth;
   const [from, to] = monthBounds(month);
   const points = await trendFor(from, to, 'day');
   const byDay = new Map(points.map((p) => [p.bucket, p.expense_minor]));
@@ -266,20 +321,47 @@ async function renderHeatmap(): Promise<void> {
   // 1-е число месяца: день недели (Пн=0) для сдвига сетки.
   const firstDow = (new Date(y!, m! - 1, 1).getDay() + 6) % 7;
 
+  // Д-7: шкала — от максимума месяца, а не константа 25 000 ₽/день:
+  // карта читается и при тратах 1 000 ₽, и при 100 000 ₽ в день.
+  const spentValues = [...byDay.values()];
+  const maxSpent = Math.max(1, ...spentValues);
+
+  // Выбор месяца: назад/вперёд на один месяц от показанного.
+  const todayMonth = currentMonth();
+  const canGoNext = month < todayMonth;
+  const monthTitle = new Date(y!, m! - 1, 15).toLocaleDateString('ru-RU', { month: 'long' });
+
   let cells = '<span class="heatmap-cell empty-day"></span>'.repeat(firstDow);
   for (let day = 1; day <= daysTotal; day += 1) {
     const iso = `${month}-${String(day).padStart(2, '0')}`;
     const spent = byDay.get(iso) ?? 0;
     const future = iso > today;
-    const intensity = Math.min(1, spent / 25000); // 25 000 ₽/день — максимум шкалы
+    const intensity = Math.min(1, spent / maxSpent);
     const style = spent > 0 ? `background:color-mix(in srgb, var(--red) ${Math.round(18 + intensity * 74)}%, var(--bg3))` : '';
     cells += `<span class="heatmap-cell ${future ? 'future' : spent > 0 ? '' : 'zero'}" style="${style}" title="${iso}: ${money(spent / 100)}">${day}</span>`;
   }
-  const monthTitle = new Date(y!, m! - 1, 15).toLocaleDateString('ru-RU', { month: 'long' });
   panel.innerHTML = `
-    <div class="heatmap-title"><h2>${monthTitle.charAt(0).toUpperCase() + monthTitle.slice(1)}</h2><span>траты по дням</span></div>
+    <div class="heatmap-title">
+      <h2>${monthTitle.charAt(0).toUpperCase() + monthTitle.slice(1)} ${y}</h2>
+      <span class="heatmap-nav">
+        <button class="icon-button" id="heatmapPrev" title="Предыдущий месяц" ${month <= '1900-01' ? 'disabled' : ''}><i data-lucide="chevron-left"></i></button>
+        <button class="icon-button" id="heatmapNext" title="Следующий месяц" ${canGoNext ? '' : 'disabled'}><i data-lucide="chevron-right"></i></button>
+      </span>
+    </div>
     <div class="heatmap-grid">${cells}</div>
     <div class="heatmap-legend"><i style="background:var(--bg3)"></i><i style="background:color-mix(in srgb, var(--red) 30%, var(--bg3))"></i><i style="background:color-mix(in srgb, var(--red) 60%, var(--bg3))"></i><i style="background:color-mix(in srgb, var(--red) 92%, var(--bg3))"></i><span>меньше → больше</span></div>`;
+
+  const prev = panel.querySelector('#heatmapPrev');
+  const next = panel.querySelector('#heatmapNext');
+  prev?.addEventListener('click', () => {
+    heatmapMonth = shiftMonth(heatmapMonth, -1);
+    void renderHeatmap();
+  });
+  next?.addEventListener('click', () => {
+    heatmapMonth = shiftMonth(heatmapMonth, 1);
+    void renderHeatmap();
+  });
+  renderIcons(panel);
 }
 
 function renderComparisonPanel(

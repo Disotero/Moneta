@@ -239,6 +239,66 @@ export interface GoalInput {
   color: string;
 }
 
+// ---- Долги, кредиты и вклады (П-4) ----
+
+export type DebtKind = 'credit' | 'deposit';
+
+export interface Debt {
+  id: number;
+  kind: DebtKind;
+  name: string;
+  principal_minor: number;
+  principal_rubles: number;
+  annual_rate_bp: number;
+  annual_rate_percent: number;
+  start_date: string;
+  payment_day: number | null;
+  payment_minor: number | null;
+  note: string;
+  icon: string;
+  color: string;
+  is_closed: boolean;
+  account_id: number | null;
+  account_name: string | null;
+  paid_principal_minor: number;
+  paid_interest_minor: number;
+  remaining_minor: number;
+  remaining_rubles: number;
+  total_paid_minor: number;
+  accrued_interest_minor: number;
+  next_payment_date: string | null;
+}
+
+export interface DebtInput {
+  kind: DebtKind;
+  name: string;
+  principal_rubles: string;
+  annual_rate_percent: string;
+  start_date: string;
+  payment_day?: number | null;
+  payment_rubles?: string | null;
+  note: string;
+  icon: string;
+  color: string;
+  account_id?: number | null;
+}
+
+export interface DebtPayment {
+  id: number;
+  debt_id: number;
+  payment_date: string;
+  principal_part_minor: number;
+  interest_part_minor: number;
+  note: string;
+}
+
+export interface DebtPaymentInput {
+  payment_date: string;
+  principal_rubles: string;
+  interest_rubles: string;
+  note: string;
+}
+
 export interface BudgetCopyResult {
   total_copied: boolean;
   category_limits_copied: number;
@@ -265,6 +325,16 @@ export interface ImportResult {
 export interface DeleteCheck {
   can_delete: boolean;
   usage_count: number;
+}
+
+// ---- Автокатегории ----
+
+export interface CategorySuggestion {
+  category_id: number;
+  category_name: string;
+  icon: string;
+  color: string;
+  matches: number;
 }
 
 // ---- Мостик к Tauri ----
@@ -338,6 +408,10 @@ export const api = {
   },
   deleteTransaction(id: number): Promise<boolean> {
     return call('delete_transaction', { id });
+  },
+  /** Автокатегории: подсказка категории по истории заметок (П-18). */
+  suggestCategory(txType: TxType, note: string): Promise<CategorySuggestion | null> {
+    return call('suggest_category', { txType, note });
   },
 
   // Категории
@@ -429,6 +503,32 @@ export const api = {
   },
   withdrawGoal(id: number, amountRubles: string): Promise<Goal> {
     return call('withdraw_goal', { id, amountRubles });
+  },
+
+  // Долги, кредиты и вклады
+  listDebts(): Promise<Debt[]> {
+    return call('list_debts');
+  },
+  createDebt(input: DebtInput): Promise<Debt> {
+    return call('create_debt', { input });
+  },
+  updateDebt(id: number, input: DebtInput): Promise<Debt> {
+    return call('update_debt', { id, input });
+  },
+  deleteDebt(id: number): Promise<boolean> {
+    return call('delete_debt', { id });
+  },
+  setDebtClosed(id: number, closed: boolean): Promise<Debt> {
+    return call('set_debt_closed', { id, closed });
+  },
+  addDebtPayment(debtId: number, input: DebtPaymentInput): Promise<Debt> {
+    return call('add_debt_payment', { debtId, input });
+  },
+  listDebtPayments(debtId: number): Promise<DebtPayment[]> {
+    return call('list_debt_payments', { debtId });
+  },
+  deleteDebtPayment(paymentId: number): Promise<boolean> {
+    return call('delete_debt_payment', { paymentId });
   },
 
   // PIN-код

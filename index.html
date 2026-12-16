@@ -66,6 +66,12 @@
         <div class="transaction-list compact" id="recentTransactions"></div>
       </section>
 
+      <!-- Долги, кредиты и вклады: сводка на главной -->
+      <section class="section-block hidden" id="debtsSection">
+        <div class="section-title-row"><h2>Долги и вклады</h2><button class="text-button" id="manageDebts">Все записи <i data-lucide="chevron-right"></i></button></div>
+        <div class="goal-list" id="homeDebts"></div>
+      </section>
+
       <section class="section-block hidden" id="homeGoalsSection">
         <div class="section-title-row"><h2>Цели накоплений</h2><button class="text-button" id="manageGoals">Все цели <i data-lucide="chevron-right"></i></button></div>
         <div class="goal-list" id="homeGoals"></div>
@@ -159,7 +165,7 @@
         <button class="setting-row" id="backupData"><span class="setting-icon"><i data-lucide="archive"></i></span><span><b>Создать копию</b><small>Сохранить базу в файл .db</small></span><i data-lucide="chevron-right"></i></button>
         <button class="setting-row" id="restoreData"><span class="setting-icon"><i data-lucide="rotate-ccw"></i></span><span><b>Восстановить из копии</b><small>Замена текущей базы (со страховочной копией)</small></span><i data-lucide="chevron-right"></i></button>
       </article></section>
-      <section class="section-block settings-section"><h2>Категории и цели</h2><article class="panel settings-list"><button class="setting-row" id="manageCategories"><span class="setting-icon"><i data-lucide="tags"></i></span><span><b>Управление категориями</b><small>Добавить или изменить категории</small></span><i data-lucide="chevron-right"></i></button><button class="setting-row" id="manageGoalsSetting"><span class="setting-icon"><i data-lucide="target"></i></span><span><b>Цели накоплений</b><small>Копилки на крупные покупки</small></span><i data-lucide="chevron-right"></i></button></article></section>
+      <section class="section-block settings-section"><h2>Категории и цели</h2><article class="panel settings-list"><button class="setting-row" id="manageCategories"><span class="setting-icon"><i data-lucide="tags"></i></span><span><b>Управление категориями</b><small>Добавить или изменить категории</small></span><i data-lucide="chevron-right"></i></button><button class="setting-row" id="manageGoalsSetting"><span class="setting-icon"><i data-lucide="target"></i></span><span><b>Цели накоплений</b><small>Копилки на крупные покупки</small></span><i data-lucide="chevron-right"></i></button><button class="setting-row" id="manageDebtsSetting"><span class="setting-icon"><i data-lucide="landmark"></i></span><span><b>Долги, кредиты и вклады</b><small>Остатки, ставки и платежи</small></span><i data-lucide="chevron-right"></i></button></article></section>
       <section class="section-block settings-section"><h2>О программе</h2><article class="panel about-card"><span class="brand-mark"><i data-lucide="chart-no-axes-column-increasing"></i></span><div><b>Moneta</b><small id="appVersion">Версия —</small></div><span class="muted small">Локальный режим</span></article></section>
     </section>
 
@@ -178,7 +184,7 @@
       <form id="transactionForm">
         <div class="segmented type-switch"><button type="button" class="selected" data-type="expense">Расход</button><button type="button" data-type="income">Доход</button></div>
         <label class="field-label" for="amountInput">Сумма</label><div class="amount-input-wrap"><input id="amountInput" type="number" min="0.01" step="0.01" placeholder="0" required><span>₽</span></div>
-        <label class="field-label">Категория</label><div class="category-picker" id="categoryPicker"></div>
+        <label class="field-label">Категория</label><div class="category-hint hidden" id="categoryHint"></div><div class="category-picker" id="categoryPicker"></div>
         <label class="field-label">Счёт</label><div class="account-select" id="accountPicker"></div>
         <div class="form-two"><label><span class="field-label">Дата</span><input id="dateInput" type="date" required></label><label><span class="field-label">Комментарий</span><input id="noteInput" type="text" placeholder="Необязательно"></label></div>
         <button class="primary-button wide submit-button" type="submit" id="submitTransaction">Добавить операцию</button>

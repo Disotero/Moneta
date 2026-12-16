@@ -107,6 +107,9 @@ export function recurringManagerDialog(onChanged: () => void): void {
         await api.setRecurringActive(rule.id, !rule.is_active);
         toast(rule.is_active ? 'Правило приостановлено' : 'Правило возобновлено');
         redraw();
+        // Д-8: пауза меняет главную и календарь платежей — сообщаем об
+        // изменении так же, как после создания и удаления правила.
+        onChanged();
       } else if (action.hasAttribute('data-edit')) {
         const updated = await recurringEditor(rule);
         if (updated) {

@@ -67,19 +67,23 @@ export function manageCategoriesDialog(onChanged: () => void): void {
   let currentType: 'expense' | 'income' = 'expense';
 
   const redraw = () => {
-    const list = visibleCategories(currentType);
-    el.querySelector('#adminCategoryList')!.innerHTML = list.length
-      ? list
-          .map(
-            (c) => `<div class="admin-category-row" data-id="${c.id}">
+    // Д-3: скрытые категории показываются в конце списка затенёнными —
+    // иначе вернуть видимость спрятанной категории нечем.
+    const visible = visibleCategories(currentType);
+    const hidden = store.categories.filter((c) => c.type === currentType && c.is_hidden);
+    const rowMarkup = (c: Category, dimmed: boolean) => `<div class="admin-category-row ${dimmed ? 'category-hidden-row' : ''}" data-id="${c.id}">
               <span class="transaction-icon" style="color:var(--${c.color});background:color-mix(in srgb, var(--${c.color}) 16%, var(--bg4))"><i data-lucide="${escapeHtml(c.icon)}"></i></span>
-              <span class="admin-category-name">${escapeHtml(c.name)}</span>
+              <span class="admin-category-name">${escapeHtml(c.name)}${dimmed ? '<small class="rule-sub">скрыта</small>' : ''}</span>
               <button class="icon-button" data-hide title="${c.is_hidden ? 'Показать' : 'Скрыть'}"><i data-lucide="${c.is_hidden ? 'eye' : 'eye-off'}"></i></button>
               <button class="icon-button" data-edit title="Изменить"><i data-lucide="pencil"></i></button>
               <button class="icon-button" data-del title="Удалить"><i data-lucide="trash-2"></i></button>
-            </div>`,
-          )
-          .join('')
+            </div>`;
+    const list = [...visible, ...hidden];
+    el.querySelector('#adminCategoryList')!.innerHTML = list.length
+      ? list.map((c) => rowMarkup(c, c.is_hidden)).join('') +
+        (hidden.length
+          ? '<p class="dialog-text small muted" style="margin-top:8px">Скрытые категории не видны в формах выбора, но история операций сохраняется.</p>'
+          : '')
       : '<div class="empty-state"><i data-lucide="tags"></i>Категорий нет</div>';
     renderIcons(el);
   };

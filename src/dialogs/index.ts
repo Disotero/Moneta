@@ -14,5 +14,6 @@ export { transactionDetails, transferDetails } from './transaction-details';
 export { manageCategoriesDialog, categoryEditor, moveTransactionsDialog } from './categories';
 export { recurringManagerDialog, recurringEditor } from './recurring';
 export { goalsManagerDialog, goalEditor } from './goals';
+export { debtsManagerDialog, debtEditor, debtPaymentDialog } from './debts';
 export { pinMenuDialog, pinPromptDialog, setPinFlow, removePinFlow } from './pin';
 export { accountsManagerDialog, accountEditor, transferDialog, defaultDate } from './accounts';

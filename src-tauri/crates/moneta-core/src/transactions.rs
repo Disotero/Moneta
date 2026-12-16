@@ -258,6 +258,109 @@ pub fn delete(conn: &Connection, id: i64) -> MonetaResult<bool> {
     Ok(affected > 0)
 }
 
+/// Подсказка категории по истории операций (автокатегории, П-18).
+///
+/// Ищет прошлые операции того же типа с точным совпадением нормализованной
+/// заметки и возвращает самую частую категорию, если она встречается
+/// строго чаще остальных (однозначное большинство). Скрытые категории
+/// не предлагаются. Пустой ответ — «предложить нечего», форма остаётся
+/// на выборе пользователя.
+#[derive(Debug, Serialize)]
+pub struct CategorySuggestion {
+    pub category_id: i64,
+    pub category_name: String,
+    pub icon: String,
+    pub color: String,
+    /// Сколько операций с такой заметкой попало в категорию.
+    pub matches: i64,
+}
+
+pub fn suggest_category(
+    conn: &Connection,
+    tx_type: &str,
+    note: &str,
+) -> MonetaResult<Option<CategorySuggestion>> {
+    validation::validate_type(tx_type)?;
+    let needle = normalize_note(note);
+    if needle.is_empty() {
+        return Ok(None);
+    }
+    // Один проход по истории того же типа: нормализуем заметку каждой
+    // операции и считаем совпадения по категориям. База локальная —
+    // такая проверка проще и надёжнее SQL-выражения с lower().
+    let mut stmt = conn.prepare(
+        "SELECT t.category_id, c.name, c.icon, c.color, c.is_hidden, t.note \
+         FROM transactions t JOIN categories c ON c.id = t.category_id \
+         WHERE t.type = ?1",
+    )?;
+    let rows = stmt.query_map(params![tx_type], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    })?;
+    let mut history: Vec<(i64, String, String, String, i64, String)> = Vec::new();
+    for row in rows {
+        history.push(row?);
+    }
+
+    let mut counts: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for (category_id, _, _, _, _, note) in &history {
+        if normalize_note(note) == needle {
+            *counts.entry(*category_id).or_insert(0) += 1;
+        }
+    }
+    if counts.is_empty() {
+        return Ok(None);
+    }
+    // Однозначное большинство: категория-победитель строго чаще второй.
+    let mut ranked: Vec<(&i64, &i64)> = counts.iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    if ranked.len() > 1 && ranked[0].1 == ranked[1].1 {
+        return Ok(None); // одинаково частые категории — не угадываем
+    }
+    let (category_id, matches) = (*ranked[0].0, *ranked[0].1);
+    let (_, name, icon, color, hidden, _) = history
+        .into_iter()
+        .find(|(id, _, _, _, _, _)| *id == category_id)
+        .ok_or_else(|| MonetaError::msg("Категория не найдена"))?;
+    if hidden != 0 {
+        return Ok(None); // скрытые категории не предлагаем
+    }
+    Ok(Some(CategorySuggestion {
+        category_id,
+        category_name: name,
+        icon,
+        color,
+        matches,
+    }))
+}
+
+/// Нормализация заметки: нижний регистр, без пробелов по краям, схлопнутые
+/// пробелы внутри. «Пятёрочка  receipt» и «пятёрочка» — разные заметки,
+/// а «Пятёрочка» и «пятёрочка » — одна.
+fn normalize_note(note: &str) -> String {
+    let trimmed = note.trim();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut last_space = false;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+            }
+            last_space = true;
+        } else {
+            out.push(ch.to_lowercase().next().unwrap_or(ch));
+            last_space = false;
+        }
+    }
+    out
+}
+
 /// Подготовленная строка для `LIKE ? ESCAPE '\'` (экранируем % _ \).
 fn format_like(term: &str) -> String {
     format!(
@@ -311,6 +414,61 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    /// П-18: автокатегории — подсказка по истории заметок.
+    #[test]
+    fn suggest_category_by_note_history() {
+        let conn = open_in_memory().unwrap();
+        let food = first_category(&conn, "expense");
+        let cafe = conn
+            .query_row("SELECT id FROM categories WHERE name='Кафе'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        // История: «Пятёрочка» дважды в Продуктах, один раз в Кафе;
+        // «кофе» — один раз в Кафе.
+        for (cat, note) in [
+            (food, "Пятёрочка"),
+            (food, "пятёрочка "),
+            (cafe, "Пятёрочка"),
+            (cafe, "кофе"),
+        ] {
+            create(
+                &conn,
+                &TransactionInput {
+                    tx_type: "expense".into(),
+                    category_id: cat,
+                    amount_rubles: "100".into(),
+                    date: "2026-12-01".into(),
+                    note: note.into(),
+                    account_id: None,
+                },
+            )
+            .unwrap();
+        }
+
+        // Доминирующая категория подсказывается; регистр и пробелы не важны.
+        let hint = suggest_category(&conn, "expense", "  ПЯТЁРОЧКА ")
+            .unwrap()
+            .unwrap();
+        assert_eq!(hint.category_id, food);
+        assert_eq!(hint.category_name, "Продукты");
+        assert_eq!(hint.matches, 2);
+
+        // Однозначное совпадение — тоже подсказка.
+        let hint = suggest_category(&conn, "expense", "кофе").unwrap().unwrap();
+        assert_eq!(hint.category_id, cafe);
+        assert_eq!(hint.matches, 1);
+
+        // Неоднозначная история (ничья 1:1 невозможна здесь, но пустая
+        // заметка и незнакомое слово подсказки не дают).
+        assert!(suggest_category(&conn, "expense", "").unwrap().is_none());
+        assert!(suggest_category(&conn, "expense", "азбука вкуса")
+            .unwrap()
+            .is_none());
+        // Тип должен учитываться: у доходов своя история.
+        assert!(suggest_category(&conn, "income", "кофе").unwrap().is_none());
     }
 
     #[test]

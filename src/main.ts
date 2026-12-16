@@ -34,6 +34,7 @@ import {
 import {
   accountsManagerDialog,
   confirmDialog,
+  debtsManagerDialog,
   exportRangeDialog,
   goalsManagerDialog,
   importReportDialog,
@@ -151,6 +152,46 @@ async function refreshAll(): Promise<void> {
 
 // ---- Модальное окно операции ----
 
+/** Пометка «категория угадана» над выбором категории (автокатегории). */
+let suggestTimer: number | null = null;
+
+/** Автокатегории (П-18): по заметке ищем категорию в истории операций.
+ *  Если в истории такая заметка чаще всего была в одной категории —
+ *  выбираем её автоматически и показываем, откуда взялась. */
+async function suggestCategoryByNote(): Promise<void> {
+  if (editingTransactionId) return; // при правке категорию не подменяем
+  const note = ($('#noteInput') as HTMLInputElement).value;
+  const hint = $('#categoryHint');
+  if (!note.trim()) {
+    hint.classList.add('hidden');
+    return;
+  }
+  try {
+    const suggestion = await api.suggestCategory(selectedType, note);
+    if (!suggestion) {
+      hint.classList.add('hidden');
+      return;
+    }
+    // Подсказка актуальна, только если форма всё ещё открыта и тип не сменился.
+    if (!$('#modalBackdrop').classList.contains('open')) return;
+    const stillCurrent = note === ($('#noteInput') as HTMLInputElement).value;
+    if (!stillCurrent) return;
+    selectedCategoryId = suggestion.category_id;
+    renderCategoryPicker(selectedType, selectedCategoryId);
+    hint.innerHTML = `<i data-lucide="sparkles"></i> Категория «${suggestion.category_name}» выбрана по истории (${suggestion.matches} ${suggestion.matches === 1 ? 'операция' : 'операции'})`;
+    hint.classList.remove('hidden');
+    renderIcons();
+  } catch {
+    hint.classList.add('hidden');
+  }
+}
+
+function scheduleSuggest(): void {
+  if (suggestTimer !== null) window.clearTimeout(suggestTimer);
+  // Отложенный запрос: не дёргаем backend на каждую букву.
+  suggestTimer = window.setTimeout(() => void suggestCategoryByNote(), 350);
+}
+
 function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
   // Для новой операции сохраняем последний выбранный тип (доход/расход),
   // а поля формы всегда очищаем — старые значения не должны переноситься.
@@ -164,6 +205,9 @@ function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
   ($('#amountInput') as HTMLInputElement).value = editing ? String(editing.amount_rubles) : '';
   ($('#dateInput') as HTMLInputElement).value = editing ? editing.date : todayIso();
   ($('#noteInput') as HTMLInputElement).value = editing ? editing.note : '';
+  // Автокатегории: новая операция начинается без подсказки.
+  if (suggestTimer !== null) window.clearTimeout(suggestTimer);
+  $('#categoryHint').classList.add('hidden');
   syncTypeSwitch();
   selectedCategoryId = editing?.category_id ?? null;
   selectedCategoryId = renderCategoryPicker(selectedType, selectedCategoryId);
@@ -183,6 +227,45 @@ function closeModal(): void {
     if (!backdrop.classList.contains('open')) backdrop.classList.add('hidden');
   }, 260);
   editingTransactionId = null;
+}
+
+/** Есть ли поверх интерфейса диалоговое окно (dialogs/modal.ts). */
+function dialogOpen(): boolean {
+  return document.body.querySelector('.modal-backdrop') !== null;
+}
+
+/** Д-5: Esc закрывает только верхнее окно. Диалог поверх основной модалки
+ *  перехватывает Escape на фазе захвата и останавливает распространение,
+ *  поэтому до этого обработчика событие не доходит; здесь страховка на
+ *  случай рассинхрона. */
+function onGlobalKeydown(e: KeyboardEvent): void {
+  if (e.key !== 'Escape') return;
+  if ($('#modalBackdrop').classList.contains('open') && !dialogOpen()) {
+    closeModal();
+    e.stopImmediatePropagation();
+  }
+}
+
+/** Д-5: ловушка фокуса основной модалки — Tab не уводит курсор в разметку
+ *  под окном (как в dialogs/modal.ts). */
+function trapMainModalFocus(e: KeyboardEvent): void {
+  if (e.key !== 'Tab' || !$('#modalBackdrop').classList.contains('open')) return;
+  const modal = $('#modalBackdrop .modal') as HTMLElement | null;
+  if (!modal) return;
+  const items = Array.from(
+    modal.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]:not([tabindex="-1"])'),
+  ).filter((el) => !el.hasAttribute('disabled'));
+  if (!items.length) return;
+  const first = items[0]!;
+  const last = items[items.length - 1]!;
+  const active = document.activeElement;
+  if (e.shiftKey && (active === first || !modal.contains(active))) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && active === last) {
+    e.preventDefault();
+    first.focus();
+  }
 }
 
 async function submitTransaction(e: Event): Promise<void> {
@@ -422,11 +505,8 @@ function bindEvents(): void {
   $('#modalBackdrop').addEventListener('mousedown', (e) => {
     if (e.target === $('#modalBackdrop')) closeModal();
   });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && $('#modalBackdrop').classList.contains('open')) {
-      closeModal();
-    }
-  });
+  document.addEventListener('keydown', onGlobalKeydown, true);
+  document.addEventListener('keydown', trapMainModalFocus);
   $$('#transactionForm .type-switch button').forEach((b) =>
     b.addEventListener('click', () => {
       selectedType = (b as HTMLElement).dataset.type as 'income' | 'expense';
@@ -447,6 +527,8 @@ function bindEvents(): void {
     renderAccountPicker(selectedAccountId);
   });
   $('#transactionForm').addEventListener('submit', submitTransaction);
+  // Автокатегории: подсказка по заметке с задержкой.
+  $('#noteInput').addEventListener('input', scheduleSuggest);
 
   // Переводы
   $('#transferBtn').addEventListener('click', async () => {
@@ -631,6 +713,17 @@ function bindEvents(): void {
   );
   $('#manageGoalsSetting').addEventListener('click', () =>
     goalsManagerDialog(() => void renderHome()),
+  );
+
+  // Долги, кредиты и вклады
+  $('#manageDebts').addEventListener('click', () =>
+    debtsManagerDialog(() => void renderHome()),
+  );
+  $('#manageDebtsSetting').addEventListener('click', () =>
+    debtsManagerDialog(() => void renderHome()),
+  );
+  $('#homeDebts').addEventListener('click', () =>
+    debtsManagerDialog(() => void renderHome()),
   );
 
   // Копия бюджета на следующий месяц

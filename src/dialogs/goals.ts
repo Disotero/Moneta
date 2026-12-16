@@ -84,7 +84,9 @@ export function goalsManagerDialog(onChanged: () => void): void {
         redraw();
         onChanged();
       } else if (action.hasAttribute('data-withdraw')) {
-        const amount = await promptDialog(`Снять из «${goal.name}»`, 'Сумма в рублях', String(goal.saved_rubles / 100));
+        // Д-4: поле пустое — случайный «Ок» не должен снимать несуществующие
+        // деньги; сумму вводит сам пользователь, превышение остатка — ошибка.
+        const amount = await promptDialog(`Снять из «${goal.name}»`, `Сумма в рублях (доступно ${money(goal.saved_rubles)})`, '');
         if (amount === null || !amount) return;
         await api.withdrawGoal(goal.id, amount.replace(',', '.'));
         toast('Накопления сняты');

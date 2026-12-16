@@ -8,6 +8,7 @@ use tauri::State;
 use moneta_core::accounts::{self, AccountInput, TransferInput};
 use moneta_core::categories::{self, CategoryInput};
 use moneta_core::csv_io::{self, ImportPreview, ImportResult};
+use moneta_core::debts::{self, DebtInput, DebtPaymentInput};
 use moneta_core::error::{ErrorPayload, MonetaResult};
 use moneta_core::goals::{self, GoalInput};
 use moneta_core::recurring::{self, RecurringInput};
@@ -75,6 +76,18 @@ pub fn update_transaction(
 #[tauri::command]
 pub fn delete_transaction(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
     with_db(&state, |conn| moneta_core::transactions::delete(conn, id))
+}
+
+/// Автокатегории: подсказка категории по истории заметок (П-18).
+#[tauri::command]
+pub fn suggest_category(
+    state: State<'_, AppState>,
+    tx_type: String,
+    note: String,
+) -> Result<Option<moneta_core::transactions::CategorySuggestion>, ErrorPayload> {
+    with_db(&state, |conn| {
+        moneta_core::transactions::suggest_category(conn, &tx_type, &note)
+    })
 }
 
 // ---------- Счета и переводы ----------
@@ -328,7 +341,8 @@ pub fn update_recurring(
     id: i64,
     input: RecurringInput,
 ) -> Result<moneta_core::recurring::RecurringTransaction, ErrorPayload> {
-    with_db(&state, |conn| recurring::update(conn, id, &input))
+    let today = today_utc();
+    with_db(&state, |conn| recurring::update(conn, id, &input, &today))
 }
 
 /// Включает/приостанавливает правило. При включении пропущенные даты
@@ -404,6 +418,73 @@ pub fn withdraw_goal(
     amount_rubles: String,
 ) -> Result<moneta_core::goals::Goal, ErrorPayload> {
     with_db(&state, |conn| goals::withdraw(conn, id, &amount_rubles))
+}
+
+// ---------- Бюджет: копирование на следующий месяц ----------
+
+// ---------- Долги, кредиты и вклады (П-4) ----------
+
+#[tauri::command]
+pub fn list_debts(
+    state: State<'_, AppState>,
+) -> Result<Vec<debts::Debt>, ErrorPayload> {
+    with_db(&state, debts::list)
+}
+
+#[tauri::command]
+pub fn create_debt(
+    state: State<'_, AppState>,
+    input: DebtInput,
+) -> Result<debts::Debt, ErrorPayload> {
+    with_db(&state, |conn| debts::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_debt(
+    state: State<'_, AppState>,
+    id: i64,
+    input: DebtInput,
+) -> Result<debts::Debt, ErrorPayload> {
+    with_db(&state, |conn| debts::update(conn, id, &input))
+}
+
+#[tauri::command]
+pub fn delete_debt(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| debts::delete(conn, id))
+}
+
+#[tauri::command]
+pub fn set_debt_closed(
+    state: State<'_, AppState>,
+    id: i64,
+    closed: bool,
+) -> Result<debts::Debt, ErrorPayload> {
+    with_db(&state, |conn| debts::set_closed(conn, id, closed))
+}
+
+#[tauri::command]
+pub fn add_debt_payment(
+    state: State<'_, AppState>,
+    debt_id: i64,
+    input: DebtPaymentInput,
+) -> Result<debts::Debt, ErrorPayload> {
+    with_db(&state, |conn| debts::add_payment(conn, debt_id, &input))
+}
+
+#[tauri::command]
+pub fn list_debt_payments(
+    state: State<'_, AppState>,
+    debt_id: i64,
+) -> Result<Vec<debts::DebtPayment>, ErrorPayload> {
+    with_db(&state, |conn| debts::list_payments(conn, debt_id))
+}
+
+#[tauri::command]
+pub fn delete_debt_payment(
+    state: State<'_, AppState>,
+    payment_id: i64,
+) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| debts::delete_payment(conn, payment_id))
 }
 
 // ---------- Бюджет: копирование на следующий месяц ----------

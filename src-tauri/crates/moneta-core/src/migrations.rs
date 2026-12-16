@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use crate::error::{MonetaError, MonetaResult};
 
 /// Номер текущей версии схемы.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Создаёт (или открывает) базу в указанном файле, применяет все недостающие
 /// миграции и включает внешние ключи. Вызывать один раз при старте приложения.
@@ -119,7 +119,66 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         apply: migrate_v3,
     },
+    Migration {
+        version: 4,
+        apply: migrate_v4,
+    },
 ];
+
+/// Схема v4: долги, кредиты и вклады (П-4).
+///
+/// Запись — кредит (долг) или вклад. У кредита хранится первоначальная
+/// сумма, годовая ставка и дата платежа; платежи уменьшают остаток долга.
+/// У вклада хранится сумма и ставка; начисленные проценты считаются
+/// по датам пополнений/платежей. Платежи хранятся отдельно и ссылаются
+/// на операцию, если она создана.
+fn migrate_v4(conn: &Connection) -> MonetaResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE debts (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            -- credit (долг/кредит) | deposit (вклад)
+            kind           TEXT NOT NULL CHECK (kind IN ('credit','deposit')),
+            name           TEXT NOT NULL,
+            -- Сумма долга (для кредита) или сумма вклада, копейки.
+            principal_minor INTEGER NOT NULL CHECK (principal_minor > 0),
+            -- Годовая ставка, проценты, умноженные на 100 (12.5% -> 1250).
+            annual_rate_bp INTEGER NOT NULL CHECK (annual_rate_bp >= 0),
+            -- Дата открытия (выдачи кредита / открытия вклада).
+            start_date     TEXT NOT NULL,
+            -- Для кредита: день платежа следующего месяца (1–31).
+            payment_day    INTEGER CHECK (payment_day IS NULL OR (payment_day BETWEEN 1 AND 31)),
+            -- Обязательный платёж по кредиту, копейки (аннуитет или минимум).
+            payment_minor  INTEGER CHECK (payment_minor IS NULL OR payment_minor > 0),
+            note           TEXT NOT NULL DEFAULT '',
+            icon           TEXT NOT NULL DEFAULT 'landmark',
+            color          TEXT NOT NULL DEFAULT 'red',
+            is_closed      INTEGER NOT NULL DEFAULT 0,
+            -- Счёт, с которым связан кредит/вклад (оплата платежей).
+            account_id     INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE INDEX idx_debts_kind ON debts(kind, is_closed);
+
+        CREATE TABLE debt_payments (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            debt_id     INTEGER NOT NULL REFERENCES debts(id) ON DELETE CASCADE,
+            -- Дата платежа.
+            payment_date TEXT NOT NULL,
+            -- Для кредита: часть платежа, ушедшая в тело долга; для вклада
+            -- пополняется при пополнении вклада.
+            principal_part_minor INTEGER NOT NULL DEFAULT 0 CHECK (principal_part_minor >= 0),
+            -- Процентная часть: проценты по кредиту или начисленные на вклад.
+            interest_part_minor  INTEGER NOT NULL DEFAULT 0 CHECK (interest_part_minor >= 0),
+            note        TEXT NOT NULL DEFAULT '',
+            created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE INDEX idx_debt_payments_debt ON debt_payments(debt_id, payment_date);
+        "#,
+    )?;
+    Ok(())
+}
 
 /// Схема v3: счета, переводы между счетами и привязка операций к счёту.
 ///
@@ -485,6 +544,80 @@ mod tests {
             )
             .unwrap();
         assert_eq!(account_name, "Наличные");
+    }
+
+    #[test]
+    fn upgrade_from_v3_adds_debts() {
+        // База версии 3 (Moneta 1.3.0) обновляется до v4: все данные
+        // сохраняются, таблицы долгов появляются, долги работают.
+        let conn = Connection::open_in_memory().unwrap();
+        migrate_v1(&conn).unwrap();
+        migrate_v2(&conn).unwrap();
+        migrate_v3(&conn).unwrap();
+        conn.execute_batch("PRAGMA user_version = 3;").unwrap();
+        let food: i64 = conn
+            .query_row(
+                "SELECT id FROM categories WHERE name='Продукты'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "INSERT INTO transactions (type, category_id, account_id, amount_minor, \
+             transaction_date, note) VALUES ('expense', ?1, \
+             (SELECT id FROM accounts ORDER BY sort_order LIMIT 1), 5000, '2026-11-01', 'до долгов')",
+            rusqlite::params![food],
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        assert_eq!(read_user_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        // Операция сохранилась.
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE note = 'до долгов'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+
+        // Таблицы долгов на месте и пусты.
+        for table in ["debts", "debt_payments"] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "таблица {table} должна существовать");
+        }
+        let debts: i64 = conn
+            .query_row("SELECT COUNT(*) FROM debts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(debts, 0);
+
+        // Долг создаётся поверх обновлённой базы.
+        let credit = crate::debts::create(
+            &conn,
+            &crate::debts::DebtInput {
+                kind: "credit".into(),
+                name: "Микрозайм".into(),
+                principal_rubles: "15000".into(),
+                annual_rate_percent: "0".into(),
+                start_date: "2026-11-01".into(),
+                payment_day: Some(20),
+                payment_rubles: None,
+                note: "".into(),
+                icon: "".into(),
+                color: "".into(),
+                account_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(credit.remaining_minor, 1_500_000);
     }
 
     #[test]

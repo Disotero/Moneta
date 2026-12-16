@@ -10,6 +10,7 @@ pub mod backup;
 pub mod budget;
 pub mod categories;
 pub mod csv_io;
+pub mod debts;
 pub mod error;
 pub mod goals;
 pub mod migrations;

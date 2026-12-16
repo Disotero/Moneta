@@ -37,6 +37,9 @@ export function openPanelModal(title: string, bodyHtml: string): ModalHandle {
   const onKeydown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault();
+      // Д-5: закрываем только это окно; событие не должно доходить до
+      // обработчика основной модалки и закрывать её следом.
+      e.stopImmediatePropagation();
       close();
       return;
     }

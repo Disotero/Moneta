@@ -62,7 +62,8 @@ export function dayBudgetInsight(budget: BudgetOverview | null, today = todayIso
 
 /**
  * Прогноз расходов на конец месяца по текущему темпу.
- * Учитывает предстоящие регулярные платежи текущего месяца.
+ * Учитывает предстоящие регулярные платежи текущего месяца: расходы
+ * прибавляются к прогнозу, доходы — нет (зарплата не «расход»).
  */
 export function forecastInsight(
   spentRub: number,
@@ -78,7 +79,7 @@ export function forecastInsight(
   const burnPerDay = spentRub / dayOfMonth;
   if (burnPerDay <= 0) return null;
   const projected = burnPerDay * daysTotal;
-  const upcomingSum = upcomingRecurring.reduce((s, r) => s + r.amount_rubles, 0);
+  const upcomingSum = upcomingExpenses(upcomingRecurring).reduce((s, r) => s + r.amount_rubles, 0);
   const projectedTotal = projected + upcomingSum;
   const limitRub = budget && budget.total_limit_minor > 0 ? budget.total_limit_rubles : null;
 
@@ -109,6 +110,16 @@ export function forecastInsight(
   };
 }
 
+/** Регулярные правила-расходы (платежи), без доходов. */
+export function upcomingExpenses(rules: RecurringTransaction[]): RecurringTransaction[] {
+  return rules.filter((r) => r.type === 'expense');
+}
+
+/** Регулярные правила-доходы (зарплата, проценты). */
+export function upcomingIncomes(rules: RecurringTransaction[]): RecurringTransaction[] {
+  return rules.filter((r) => r.type === 'income');
+}
+
 /**
  * «Денег хватит до…»: общий баланс делится на темп трат с учётом
  * предстоящих платежей. Ответ на вечное «прибыль есть, а денег нет».
@@ -126,14 +137,20 @@ export function runwayInsight(
   if (burnPerDay <= 0) return null;
 
   // Простая симуляция: каждый день списываем burnPerDay и ближайшие платежи.
+  // Регулярные доходы (зарплата) прибавляются к остатку в свою дату,
+  // а не списываются наравне с расходами.
   let rest = balance;
   let day = new Date(`${today}T12:00:00`);
-  const rules = upcomingRecurring.map((r) => ({ next: r.next_date, amount: r.amount_rubles }));
+  const rules = upcomingRecurring.map((r) => ({
+    next: r.next_date,
+    amount: r.amount_rubles,
+    type: r.type,
+  }));
   for (let i = 0; i < 365 && rest > 0; i += 1) {
     rest -= burnPerDay;
     const iso = isoOf(day);
     for (const rule of rules) {
-      if (rule.next === iso) rest -= rule.amount;
+      if (rule.next === iso) rest += rule.type === 'income' ? rule.amount : -rule.amount;
     }
     day.setDate(day.getDate() + 1);
   }

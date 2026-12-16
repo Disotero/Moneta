@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shares = analytics::category_shares(&conn, "2026-12-01", "2026-12-31", "expense")?;
     assert_eq!(shares.len(), 2);
     let daily = analytics::trend(&conn, "2026-12-01", "2026-12-31", Grouping::Day)?;
-    assert_eq!(daily.len(), 4); // 12-05, 12-08, 12-09, 12-10
+    assert_eq!(daily.len(), 31); // график по датам: дни без операций заполнены нулями
     let cmp = analytics::compare_with_previous(&conn, "2026-12-01", "2026-12-31")?;
     assert_eq!(cmp.previous_expense_minor, 0);
     assert!(cmp.expense_change_percent.is_none());

@@ -11,6 +11,7 @@ export function importReportDialog(
   validCount: number,
   errors: { line: number; message: string }[],
   newCategories: { name: string }[],
+  newAccounts: string[],
   onApply: () => void,
 ): void {
   const errorRows = errors
@@ -22,6 +23,7 @@ export function importReportDialog(
     `<div class="import-report">
        <p class="dialog-text">Проверено. Готово к записи: <b>${validCount}</b>.</p>
        ${newCategories.length ? `<p class="dialog-text small">Будут созданы категории: ${newCategories.map((c) => escapeHtml(c.name)).join(', ')}</p>` : ''}
+       ${newAccounts.length ? `<p class="dialog-text small">Будут созданы счета: ${newAccounts.map((a) => escapeHtml(a)).join(', ')}</p>` : ''}
        ${errors.length ? `<p class="dialog-text small negative">Пропущено строк с ошибками: ${errors.length}${errors.length > 8 ? ' (показаны первые 8)' : ''}</p><div class="import-errors">${errorRows}</div>` : ''}
        <div class="dialog-buttons">
          <button class="secondary-button" data-cancel>Отмена</button>

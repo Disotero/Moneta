@@ -3,6 +3,10 @@
 //!
 //! Формат соответствует прототипу: разделитель `;`, заголовок
 //! `date;type;category;amount;note`, суммы с запятой или точкой.
+//! С 1.4.4 добавлена шестая колонка `account`: без неё восстановление
+//! из CSV после переустановки возвращало все операции на счёт по
+//! умолчанию («Наличные»), и деньги с «Карты» превращались в наличные.
+//! Старые CSV без колонки `account` по-прежнему читаются.
 //! Экспорт пишет BOM UTF-8, чтобы Excel корректно открывал файл.
 
 use std::collections::HashMap;
@@ -24,6 +28,8 @@ pub struct PendingRow {
     pub amount_minor: i64,
     pub date: String,
     pub note: String,
+    /// Название счёта из колонки `account`; None — счёт по умолчанию.
+    pub account: Option<String>,
 }
 
 /// Отчёт предварительной проверки импорта.
@@ -35,6 +41,9 @@ pub struct ImportPreview {
     pub errors: Vec<RowError>,
     /// Категории, которые будут созданы автоматически.
     pub new_categories: Vec<NewCategory>,
+    /// Счета, которые будут созданы автоматически (колонка `account`).
+    #[serde(default)]
+    pub new_accounts: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -48,6 +57,10 @@ pub struct ValidRowDto {
     pub amount_rubles: f64,
     pub date: String,
     pub note: String,
+    /// Счёт операции из колонки `account`; None — счёт по умолчанию.
+    /// Поле опционально: старые CSV без счёта читаются как раньше.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,12 +81,17 @@ pub struct NewCategory {
 pub struct ImportResult {
     pub imported: usize,
     pub created_categories: usize,
+    /// Сколько счетов создано из колонки `account`.
+    pub created_accounts: usize,
 }
 
 /// Экспортирует операции в CSV (UTF-8 с BOM, разделитель `;`).
 ///
 /// `from`/`to` (YYYY-MM-DD, включительно) задают период; `None` — без границы.
 /// Возвращает число записанных строк данных (без заголовка).
+/// В колонке `account` пишется название счёта: при восстановлении из CSV
+/// после переустановки операции попадают на свои счета, а не на счёт
+/// по умолчанию.
 pub fn export_csv(
     conn: &Connection,
     path: &Path,
@@ -93,8 +111,10 @@ pub fn export_csv(
     }
 
     let mut sql = String::from(
-        "SELECT t.transaction_date, t.type, c.name, t.amount_minor, t.note \
-         FROM transactions t JOIN categories c ON c.id = t.category_id WHERE 1=1",
+        "SELECT t.transaction_date, t.type, c.name, t.amount_minor, t.note, a.name \
+         FROM transactions t \
+         JOIN categories c ON c.id = t.category_id \
+         JOIN accounts a ON a.id = t.account_id WHERE 1=1",
     );
     let mut values: Vec<Value> = Vec::new();
     if let Some(from) = from {
@@ -115,23 +135,25 @@ pub fn export_csv(
             row.get::<_, String>(2)?,
             row.get::<_, i64>(3)?,
             row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
         ))
     })?;
 
     let file = std::fs::File::create(path)?;
     let mut writer = std::io::BufWriter::new(file);
     writer.write_all(&[0xEF, 0xBB, 0xBF])?; // BOM UTF-8
-    writer.write_all(b"date;type;category;amount;note\n")?;
+    writer.write_all(b"date;type;category;amount;note;account\n")?;
     let mut count = 0usize;
     for row in rows {
-        let (date, tx_type, category, amount_minor, note) = row?;
+        let (date, tx_type, category, amount_minor, note, account) = row?;
         let line = format!(
-            "{};{};{};{};{}\n",
+            "{};{};{};{};{};{}\n",
             date,
             tx_type,
             escape_field(&category),
             minor_to_csv(amount_minor),
             escape_field(&note),
+            escape_field(&account),
         );
         writer.write_all(line.as_bytes())?;
         count += 1;
@@ -195,10 +217,12 @@ pub fn preview_import(conn: &Connection, path: &Path) -> MonetaResult<ImportPrev
     let bytes = std::fs::read(path)?;
     let text = decode_utf8(&bytes)?;
     let existing = existing_categories(conn)?;
+    let existing_accounts = existing_account_names(conn)?;
 
     let mut valid_rows = Vec::new();
     let mut errors = Vec::new();
     let mut new_categories = Vec::new();
+    let mut new_accounts: Vec<String> = Vec::new();
 
     for (index, line) in text.lines().enumerate() {
         let line_no = index + 1;
@@ -215,6 +239,15 @@ pub fn preview_import(conn: &Connection, path: &Path) -> MonetaResult<ImportPrev
                         new_categories.push(new_cat);
                     }
                 }
+                if let Some(name) = &row.account {
+                    if !existing_accounts.contains(&name.to_lowercase())
+                        && !new_accounts
+                            .iter()
+                            .any(|a| a.to_lowercase() == name.to_lowercase())
+                    {
+                        new_accounts.push(name.clone());
+                    }
+                }
                 valid_rows.push(ValidRowDto {
                     tx_type: row.tx_type.clone(),
                     category_name: row.category_name.clone(),
@@ -222,6 +255,7 @@ pub fn preview_import(conn: &Connection, path: &Path) -> MonetaResult<ImportPrev
                     amount_rubles: row.amount_minor as f64 / 100.0,
                     date: row.date.clone(),
                     note: row.note.clone(),
+                    account: row.account,
                 });
             }
             Err(err) => errors.push(RowError {
@@ -241,6 +275,7 @@ pub fn preview_import(conn: &Connection, path: &Path) -> MonetaResult<ImportPrev
         valid_rows,
         errors,
         new_categories,
+        new_accounts,
     })
 }
 
@@ -248,6 +283,17 @@ fn is_header(fields: &[String]) -> bool {
     fields.len() >= 4
         && fields[0].trim().eq_ignore_ascii_case("date")
         && fields[1].trim().eq_ignore_ascii_case("type")
+}
+
+/// Существующие счета (нижний регистр) — для отчёта о новых счетах.
+fn existing_account_names(conn: &Connection) -> MonetaResult<std::collections::HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT name FROM accounts")?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut set = std::collections::HashSet::new();
+    for row in rows {
+        set.insert(row?.to_lowercase());
+    }
+    Ok(set)
 }
 
 fn decode_utf8(bytes: &[u8]) -> MonetaResult<String> {
@@ -297,6 +343,13 @@ fn parse_row(
     let amount_minor = parse_amount(&fields[3]).map_err(|e| MonetaError::msg(e.user_message))?;
     let note = validation::sanitize_note(fields.get(4).map(String::as_str).unwrap_or(""));
 
+    // Колонка `account` опциональна: старые CSV без неё относятся к счёту
+    // по умолчанию. Пустое значение — тоже счёт по умолчанию.
+    let account = fields
+        .get(5)
+        .map(|s| s.trim().chars().take(40).collect::<String>())
+        .filter(|s| !s.is_empty());
+
     let key = (category_name.to_lowercase(), tx_type.clone());
     let needed = if existing.contains(&key) {
         None
@@ -314,20 +367,24 @@ fn parse_row(
             amount_minor,
             date,
             note,
+            account,
         },
         needed,
     ))
 }
 
-/// Применяет проверенный импорт: создаёт недостающие категории и вставляет
-/// операции в одной транзакции. `rows` — результат `preview_import` (валидные).
+/// Применяет проверенный импорт: создаёт недостающие категории и счета,
+/// вставляет операции в одной транзакции. `rows` — результат
+/// `preview_import` (валидные).
 ///
-/// Все импортируемые операции относятся к счёту по умолчанию; при желании их
-/// можно отнести к другому счёту уже после импорта.
+/// Операции с колонкой `account` относятся к указанному счёту (по названию,
+/// без учёта регистра; отсутствующие счета создаются); строки без счёта —
+/// к счёту по умолчанию.
 pub fn apply_import(
     conn: &Connection,
     rows: &[ValidRowDto],
     new_categories: &[NewCategory],
+    new_accounts: &[String],
 ) -> MonetaResult<ImportResult> {
     if rows.is_empty() {
         return Err(MonetaError::msg("Нет строк для импорта"));
@@ -345,6 +402,28 @@ pub fn apply_import(
                 params![cat.name, cat.cat_type, icon],
             )?;
             created += inserted;
+        }
+
+        // Новые счета из колонки `account`: создаём до вставки операций,
+        // чтобы каждая операция попала на свой счёт, а не на «Наличные».
+        let mut created_accounts = 0usize;
+        let mut sort_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), 0) FROM accounts",
+            [],
+            |r| r.get(0),
+        )?;
+        for name in new_accounts {
+            let trimmed: String = name.trim().chars().take(40).collect();
+            if trimmed.is_empty() {
+                continue;
+            }
+            sort_order += 1;
+            let inserted = conn.execute(
+                "INSERT OR IGNORE INTO accounts (name, icon, color, sort_order) \
+                 VALUES (?1, 'wallet', 'green', ?2)",
+                params![trimmed, sort_order],
+            )?;
+            created_accounts += inserted;
         }
 
         // Категории сопоставляем без учёта регистра: превью тоже не различает
@@ -369,6 +448,20 @@ pub fn apply_import(
             }
         }
 
+        // Счета по нижнему регистру названия. Архивные счета тоже участвуют:
+        // операция должна вернуться на тот счёт, где была.
+        let mut account_ids: HashMap<String, i64> = HashMap::new();
+        {
+            let mut stmt = conn.prepare("SELECT id, name FROM accounts")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (id, name) = row?;
+                account_ids.entry(name.to_lowercase()).or_insert(id);
+            }
+        }
+
         let mut stmt = conn.prepare(
             "INSERT INTO transactions (type, category_id, account_id, amount_minor, transaction_date, note) \
              VALUES (?1, ?2, ?6, ?3, ?4, ?5)",
@@ -385,19 +478,27 @@ pub fn apply_import(
                     )));
                 }
             };
+            let account_id = match &row.account {
+                Some(name) => account_ids
+                    .get(&name.trim().to_lowercase())
+                    .copied()
+                    .unwrap_or(default_account),
+                None => default_account,
+            };
             stmt.execute(params![
                 row.tx_type,
                 category_id,
                 row.amount_minor,
                 row.date,
                 row.note,
-                default_account
+                account_id
             ])?;
             imported += 1;
         }
         Ok(ImportResult {
             imported,
             created_categories: created,
+            created_accounts,
         })
     })();
     match result {
@@ -770,6 +871,9 @@ pub fn preview_bank_import(conn: &Connection, path: &Path) -> MonetaResult<Impor
                     amount_rubles: row.amount_minor as f64 / 100.0,
                     date: row.date,
                     note: row.note,
+                    // В выписке банка счёт не указывается — импорт на счёт
+                    // по умолчанию.
+                    account: None,
                 });
             }
             Err(message) => errors.push(RowError {
@@ -795,6 +899,7 @@ pub fn preview_bank_import(conn: &Connection, path: &Path) -> MonetaResult<Impor
         valid_rows,
         errors,
         new_categories,
+        new_accounts: Vec::new(),
     })
 }
 
@@ -891,7 +996,13 @@ mod tests {
         let preview = preview_import(&conn, &path).unwrap();
         assert_eq!(preview.new_categories.len(), 2);
 
-        let result = apply_import(&conn, &preview.valid_rows, &preview.new_categories).unwrap();
+        let result = apply_import(
+            &conn,
+            &preview.valid_rows,
+            &preview.new_categories,
+            &preview.new_accounts,
+        )
+        .unwrap();
         assert_eq!(result.imported, 2);
         assert_eq!(result.created_categories, 2);
 
@@ -908,7 +1019,13 @@ mod tests {
         // пользователь видел превью и подтвердил.
         let preview2 = preview_import(&conn, &path).unwrap();
         assert!(preview2.new_categories.is_empty());
-        let result2 = apply_import(&conn, &preview2.valid_rows, &preview2.new_categories).unwrap();
+        let result2 = apply_import(
+            &conn,
+            &preview2.valid_rows,
+            &preview2.new_categories,
+            &preview2.new_accounts,
+        )
+        .unwrap();
         assert_eq!(result2.imported, 2);
     }
 
@@ -938,7 +1055,13 @@ mod tests {
         let preview = preview_import(&conn, &path).unwrap();
         assert_eq!(preview.valid_rows.len(), 1);
         assert!(preview.new_categories.is_empty());
-        let result = apply_import(&conn, &preview.valid_rows, &preview.new_categories).unwrap();
+        let result = apply_import(
+            &conn,
+            &preview.valid_rows,
+            &preview.new_categories,
+            &preview.new_accounts,
+        )
+        .unwrap();
         assert_eq!(result.imported, 1);
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
@@ -955,12 +1078,234 @@ mod tests {
         let path = write_csv(&dir, "exact.csv", csv);
         let preview = preview_import(&conn, &path).unwrap();
         assert_eq!(preview.valid_rows[0].amount_minor, 9_999_999_999);
-        let result = apply_import(&conn, &preview.valid_rows, &preview.new_categories).unwrap();
+        let result = apply_import(
+            &conn,
+            &preview.valid_rows,
+            &preview.new_categories,
+            &preview.new_accounts,
+        )
+        .unwrap();
         assert_eq!(result.imported, 1);
         let minor: i64 = conn
             .query_row("SELECT amount_minor FROM transactions", [], |r| r.get(0))
             .unwrap();
         assert_eq!(minor, 9_999_999_999);
+    }
+
+    // ---------- Колонка account (счёт операции) ----------
+
+    fn create_tx(conn: &Connection, tx_type: &str, category: &str, amount: &str, account: i64) {
+        let category_id: i64 = conn
+            .query_row(
+                "SELECT id FROM categories WHERE name = ?1 AND type = ?2",
+                rusqlite::params![category, tx_type],
+                |r| r.get(0),
+            )
+            .unwrap();
+        crate::transactions::create(
+            conn,
+            &crate::transactions::TransactionInput {
+                tx_type: tx_type.into(),
+                category_id,
+                amount_rubles: amount.into(),
+                date: "2026-12-10".into(),
+                note: "".into(),
+                account_id: Some(account),
+            },
+        )
+        .unwrap();
+    }
+
+    fn account_id_by_name(conn: &Connection, name: &str) -> i64 {
+        conn.query_row(
+            "SELECT id FROM accounts WHERE name = ?1",
+            rusqlite::params![name],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// Регрессия: после переустановки/восстановления из CSV деньги с «Карты»
+    /// превращались в наличные — все операции падали на счёт по умолчанию.
+    /// Теперь экспорт пишет счёт, и импорт в чистую базу возвращает операции
+    /// на те же счета.
+    #[test]
+    fn export_import_roundtrip_keeps_accounts() {
+        let source = open_in_memory().unwrap();
+        let cash = account_id_by_name(&source, "Наличные");
+        let card = account_id_by_name(&source, "Карта");
+        create_tx(&source, "income", "Зарплата", "50000", card);
+        create_tx(&source, "expense", "Продукты", "1200", card);
+        create_tx(&source, "expense", "Кафе", "350", cash);
+
+        let dir = tempfile::tempdir().unwrap();
+        let csv_path = dir.path().join("roundtrip.csv");
+        assert_eq!(export_csv(&source, &csv_path, None, None).unwrap(), 3);
+
+        let text = std::fs::read_to_string(&csv_path).unwrap();
+        assert!(text.contains("date;type;category;amount;note;account"));
+        assert!(text.contains(";Карта\n"));
+        assert!(text.contains(";Наличные\n"));
+
+        // Чистая база, как после переустановки: те же стартовые счета,
+        // операций нет.
+        let restored = open_in_memory().unwrap();
+        let before: i64 = restored
+            .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(before, 0);
+
+        let preview = preview_import(&restored, &csv_path).unwrap();
+        assert!(preview.errors.is_empty());
+        assert!(preview.new_accounts.is_empty()); // стартовые счета уже есть
+        let result = apply_import(
+            &restored,
+            &preview.valid_rows,
+            &preview.new_categories,
+            &preview.new_accounts,
+        )
+        .unwrap();
+        assert_eq!(result.imported, 3);
+        assert_eq!(result.created_accounts, 0);
+
+        let card_after: i64 = restored
+            .query_row(
+                "SELECT id FROM accounts WHERE name = 'Карта'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let cash_after: i64 = restored
+            .query_row(
+                "SELECT id FROM accounts WHERE name = 'Наличные'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let on_card: i64 = restored
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE account_id = ?1",
+                [card_after],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let on_cash: i64 = restored
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE account_id = ?1",
+                [cash_after],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(on_card, 2, "операции по карте должны вернуться на карту");
+        assert_eq!(on_cash, 1);
+
+        // Балансы совпадают с исходной базой: карта 48 800 ₽, наличные −350 ₽.
+        let accounts = crate::accounts::list(&restored, true).unwrap();
+        let card_balance = accounts.iter().find(|a| a.id == card_after).unwrap();
+        let cash_balance = accounts.iter().find(|a| a.id == cash_after).unwrap();
+        assert_eq!(card_balance.balance_minor, 4_880_000);
+        assert_eq!(cash_balance.balance_minor, -35_000);
+    }
+
+    #[test]
+    fn import_creates_missing_accounts() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let csv = "date;type;category;amount;note;account\n\
+                   2026-12-05;expense;Продукты;500;покупка;Кредитка\n\
+                   2026-12-06;expense;Кафе;200;;\n";
+        let path = write_csv(&dir, "accounts.csv", csv);
+        let preview = preview_import(&conn, &path).unwrap();
+        assert_eq!(preview.new_accounts, vec!["Кредитка".to_string()]);
+
+        let result = apply_import(
+            &conn,
+            &preview.valid_rows,
+            &preview.new_categories,
+            &preview.new_accounts,
+        )
+        .unwrap();
+        assert_eq!(result.imported, 2);
+        assert_eq!(result.created_accounts, 1);
+
+        // «Кредитка» создана, операция на ней; строка без счёта — на умолчании.
+        let credit = account_id_by_name(&conn, "Кредитка");
+        let on_credit: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE account_id = ?1",
+                [credit],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(on_credit, 1);
+        let on_default: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE account_id = \
+                 (SELECT id FROM accounts WHERE name = 'Наличные')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(on_default, 1);
+    }
+
+    #[test]
+    fn import_matches_account_case_insensitive() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // «карта» в нижнем регистре совпадает со стартовым счётом «Карта».
+        let csv =
+            "date;type;category;amount;note;account\n2026-12-05;expense;Продукты;100;;карта\n";
+        let path = write_csv(&dir, "case-acc.csv", csv);
+        let preview = preview_import(&conn, &path).unwrap();
+        assert!(preview.new_accounts.is_empty());
+        let result = apply_import(
+            &conn,
+            &preview.valid_rows,
+            &preview.new_categories,
+            &preview.new_accounts,
+        )
+        .unwrap();
+        assert_eq!(result.imported, 1);
+        let on_card: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE account_id = \
+                 (SELECT id FROM accounts WHERE name = 'Карта')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(on_card, 1);
+    }
+
+    /// Старый CSV (без колонки account) читается как раньше: всё на счёте
+    /// по умолчанию.
+    #[test]
+    fn legacy_csv_without_account_still_imports() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let csv = "date;type;category;amount;note\n2026-12-05;expense;Продукты;100;старый формат\n";
+        let path = write_csv(&dir, "legacy.csv", csv);
+        let preview = preview_import(&conn, &path).unwrap();
+        assert!(preview.new_accounts.is_empty());
+        assert_eq!(preview.valid_rows[0].account, None);
+        let result = apply_import(
+            &conn,
+            &preview.valid_rows,
+            &preview.new_categories,
+            &preview.new_accounts,
+        )
+        .unwrap();
+        assert_eq!(result.imported, 1);
+        let on_cash: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE account_id = \
+                 (SELECT id FROM accounts WHERE name = 'Наличные')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(on_cash, 1);
     }
 
     #[test]
@@ -1033,8 +1378,15 @@ mod tests {
         assert_eq!(preview.valid_rows[0].note, "ПЯТЁРОЧКА 22");
         // «Кафе» совпадает с существующей категорией, остальные — новые.
         assert_eq!(preview.new_categories.len(), 2);
-        // Применение создаёт новые категории и операции на счёте по умолчанию.
-        let result = apply_import(&conn, &preview.valid_rows, &preview.new_categories).unwrap();
+        // Применение создаёт новые категории и операции на счёте по умолчанию
+        // (в выписках банка счёт не указывается).
+        let result = apply_import(
+            &conn,
+            &preview.valid_rows,
+            &preview.new_categories,
+            &preview.new_accounts,
+        )
+        .unwrap();
         assert_eq!(result.imported, 3);
         let account_name: String = conn
             .query_row(

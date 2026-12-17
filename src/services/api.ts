@@ -312,14 +312,20 @@ export interface ImportPreview {
     amount_rubles: number;
     date: string;
     note: string;
+    /** Счёт операции из CSV; null/undefined — счёт по умолчанию. */
+    account?: string | null;
   }[];
   errors: { line: number; message: string }[];
   new_categories: { name: string; type: TxType }[];
+  /** Счета, которые будут созданы автоматически (колонка account). */
+  new_accounts?: string[];
 }
 
 export interface ImportResult {
   imported: number;
   created_categories: number;
+  /** Сколько счетов создано из колонки account. */
+  created_accounts?: number;
 }
 
 export interface DeleteCheck {

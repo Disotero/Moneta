@@ -229,7 +229,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(preview.valid_rows.len(), 1);
     assert_eq!(preview.errors.len(), 1);
     assert_eq!(preview.new_categories.len(), 1);
-    let applied = csv_io::apply_import(&conn, &preview.valid_rows, &preview.new_categories)?;
+    let applied = csv_io::apply_import(
+        &conn,
+        &preview.valid_rows,
+        &preview.new_categories,
+        &preview.new_accounts,
+    )?;
     assert_eq!(applied.imported, 1);
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))?;
     assert_eq!(count, 5);
@@ -464,6 +469,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &conn2,
         &bank_preview.valid_rows,
         &bank_preview.new_categories,
+        &bank_preview.new_accounts,
     )?;
     assert_eq!(bank_result.imported, 1);
     passed += 1;

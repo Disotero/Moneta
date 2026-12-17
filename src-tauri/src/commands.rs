@@ -591,7 +591,12 @@ pub fn import_csv_apply(
     preview: ImportPreview,
 ) -> Result<ImportResult, ErrorPayload> {
     with_db(&state, |conn| {
-        csv_io::apply_import(conn, &preview.valid_rows, &preview.new_categories)
+        csv_io::apply_import(
+            conn,
+            &preview.valid_rows,
+            &preview.new_categories,
+            &preview.new_accounts,
+        )
     })
 }
 

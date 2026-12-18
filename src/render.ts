@@ -190,12 +190,14 @@ export async function renderHomeDebts(): Promise<void> {
   const all = await api.listDebts().catch(() => []);
   const debts = all.filter((d) => d.status === 'active');
   const section = $('#debtsSection');
-  if (!debts.length) {
-    section.classList.add('hidden');
-    return;
-  }
   section.classList.remove('hidden');
   const box = $('#homeDebts');
+  if (!debts.length) {
+    // Серая, но кликабельная надпись: клик по списку открывает менеджер.
+    box.innerHTML =
+      '<div class="empty-state empty-clickable"><i data-lucide="landmark"></i>Активных записей нет — открыть раздел</div>';
+    return;
+  }
   box.innerHTML = debts
     .slice(0, 3)
     .map((d) => {

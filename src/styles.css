@@ -757,6 +757,8 @@ h2 { font-size: 14px; line-height: 1.3; letter-spacing: -0.1px; font-weight: 600
 .transaction-groups .transaction-row { margin-bottom: 7px; }
 .empty-state { text-align: center; padding: 35px 15px; color: var(--muted); font-size: 12px; }
 .empty-state svg { display: block; margin: 0 auto 10px; width: 25px; }
+.empty-clickable { cursor: pointer; transition: color var(--t) var(--ease); }
+.empty-clickable:hover { color: var(--text); }
 
 .filter-totals {
   font-size: 10.5px;

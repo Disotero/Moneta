@@ -541,7 +541,6 @@ function bindEvents(): void {
 
   // Модалка операции
   $('#navAdd').addEventListener('click', () => openModal());
-  $('#homeAdd').addEventListener('click', () => openModal());
   $('#transactionsAdd').addEventListener('click', () => openModal());
   $('#closeModal').addEventListener('click', closeModal);
   $('#modalBackdrop').addEventListener('mousedown', (e) => {
@@ -760,9 +759,6 @@ function bindEvents(): void {
   );
 
   // Долги, займы и вклады: активные записи и архив
-  $('#manageDebts').addEventListener('click', () =>
-    debtsManagerDialog(() => void refreshAll()),
-  );
   $('#manageDebtsSetting').addEventListener('click', () =>
     debtsManagerDialog(() => void refreshAll()),
   );

@@ -1,7 +1,7 @@
 {
   "name": "moneta",
   "private": true,
-  "version": "1.4.4",
+  "version": "1.5.0",
   "description": "Moneta — компактное приложение для учёта личных финансов (Tauri + Rust + SQLite)",
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "mock-smoke": "esbuild tools/mock-smoke.ts --bundle --platform=node --format=cjs --outfile=node_modules/.cache/mock-smoke.cjs && node node_modules/.cache/mock-smoke.cjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.1",

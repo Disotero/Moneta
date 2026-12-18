@@ -194,12 +194,15 @@ pub fn get(conn: &Connection, id: i64) -> MonetaResult<Account> {
         })
 }
 
-/// Использован ли счёт (операции, переводы, повторяющиеся правила).
+/// Использован ли счёт (операции, переводы, повторяющиеся правила,
+/// движения по долгам и вкладам).
 pub fn delete_check(conn: &Connection, id: i64) -> MonetaResult<crate::categories::DeleteCheck> {
     let usage: i64 = conn.query_row(
         "SELECT (SELECT COUNT(*) FROM transactions WHERE account_id = ?1) \
               + (SELECT COUNT(*) FROM transfers WHERE from_account_id = ?1 OR to_account_id = ?1) \
-              + (SELECT COUNT(*) FROM recurring_transactions WHERE account_id = ?1)",
+              + (SELECT COUNT(*) FROM recurring_transactions WHERE account_id = ?1) \
+              + (SELECT COUNT(*) FROM debt_payments WHERE account_id = ?1) \
+              + (SELECT COUNT(*) FROM debts WHERE account_id = ?1)",
         params![id],
         |r| r.get(0),
     )?;
@@ -307,11 +310,17 @@ fn no_rows_ok<T>(err: rusqlite::Error) -> Result<Option<T>, rusqlite::Error> {
 }
 
 /// Колонки счёта вместе с балансом (подзапросы по операциям и переводам).
+/// Баланс счёта = доходы − расходы ± переводы ± движения долгов.
+/// Движения долгов (кредиты, займы, вклады) меняют баланс, но не
+/// аналитику: проценты по кредитам и полученные проценты по займам
+/// попадают в аналитику отдельными операциями, тело долга и перемещения
+/// вклада в аналитике не участвуют (это не траты и не доходы).
 const ACCOUNT_COLUMNS: &str = "a.id, a.name, a.icon, a.color, a.is_archived, a.sort_order, \
     COALESCE((SELECT SUM(CASE WHEN t.type = 'income' THEN t.amount_minor ELSE -t.amount_minor END) \
         FROM transactions t WHERE t.account_id = a.id), 0) \
   + COALESCE((SELECT SUM(x.amount_minor) FROM transfers x WHERE x.to_account_id = a.id), 0) \
-  - COALESCE((SELECT SUM(x.amount_minor) FROM transfers x WHERE x.from_account_id = a.id), 0)";
+  - COALESCE((SELECT SUM(x.amount_minor) FROM transfers x WHERE x.from_account_id = a.id), 0) \
+  + COALESCE((SELECT SUM(p.account_delta_minor) FROM debt_payments p WHERE p.account_id = a.id), 0)";
 
 const TRANSFER_COLUMNS: &str =
     "x.id, x.from_account_id, fa.name, x.to_account_id, ta.name, x.amount_minor, \

@@ -1923,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "moneta"
-version = "1.4.4"
+version = "1.5.0"
 dependencies = [
  "moneta-core",
  "rusqlite",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "moneta-core"
-version = "1.4.4"
+version = "1.5.0"
 dependencies = [
  "rusqlite",
  "serde",

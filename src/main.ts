@@ -727,15 +727,21 @@ function bindEvents(): void {
     goalsManagerDialog(() => void renderHome()),
   );
 
-  // Долги, кредиты и вклады
+  // Долги, займы и вклады: активные записи и архив
   $('#manageDebts').addEventListener('click', () =>
-    debtsManagerDialog(() => void renderHome()),
+    debtsManagerDialog(() => void refreshAll()),
   );
   $('#manageDebtsSetting').addEventListener('click', () =>
-    debtsManagerDialog(() => void renderHome()),
+    debtsManagerDialog(() => void refreshAll()),
+  );
+  $('#debtsArchive').addEventListener('click', () =>
+    debtsManagerDialog(() => void refreshAll(), 'archive'),
+  );
+  $('#debtsArchiveSetting').addEventListener('click', () =>
+    debtsManagerDialog(() => void refreshAll(), 'archive'),
   );
   $('#homeDebts').addEventListener('click', () =>
-    debtsManagerDialog(() => void renderHome()),
+    debtsManagerDialog(() => void refreshAll()),
   );
 
   // Копия бюджета на следующий месяц

@@ -55,7 +55,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Первый запуск
     step!();
     let cats = categories::list(&conn)?;
-    assert_eq!(cats.len(), 16, "должно быть 16 базовых категорий");
+    assert_eq!(
+        cats.len(),
+        18,
+        "должно быть 18 базовых категорий (включая процентные)"
+    );
     let salary = cats
         .iter()
         .find(|c| c.name == "Зарплата" && c.cat_type == "income")

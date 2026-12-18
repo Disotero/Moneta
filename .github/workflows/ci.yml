@@ -21,8 +21,10 @@ jobs:
           workspaces: src-tauri
       - name: Тесты moneta-core
         run: cargo test -p moneta-core
-      - name: Смоук-сценарии (18/18)
-        run: cargo run -p moneta-core --example smoke
+      - name: Смоук-сценарии (19/19 + обновление v4→v5)
+        run: |
+          cargo run -p moneta-core --example smoke
+          cargo run -p moneta-core --example smoke_v5
       - name: Clippy
         run: cargo clippy -p moneta-core --all-targets -- -D warnings
       - name: Форматирование
@@ -43,3 +45,5 @@ jobs:
         run: npx tsc --noEmit
       - name: Сборка
         run: npx vite build
+      - name: Смоук интерфейса (mock-backend)
+        run: npm run mock-smoke

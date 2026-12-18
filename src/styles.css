@@ -1272,3 +1272,52 @@ html[data-theme='light'] .toast-action { color: #ffffff; text-decoration: underl
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------- 23. Долги, займы и вклады: добавление и архив ---------- */
+
+/* Плитки выбора типа в едином добавлении */
+.debt-type-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 8px;
+}
+.debt-type-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border, var(--bg4));
+  background: var(--bg4);
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+.debt-type-tile:hover { border-color: var(--accent, var(--green)); }
+.debt-type-tile b { font-size: 0.95rem; }
+.debt-type-tile small { color: var(--muted, var(--fg2)); font-size: 0.78rem; line-height: 1.35; }
+
+/* Дополнительные условия в свёрнутом блоке */
+.debt-extra {
+  margin: 10px 0 2px;
+  border-top: 1px dashed var(--border, var(--bg4));
+  padding-top: 8px;
+}
+.debt-extra summary {
+  cursor: pointer;
+  color: var(--muted, var(--fg2));
+  font-size: 0.85rem;
+  padding: 2px 0 8px;
+}
+
+/* Фильтры архива */
+.archive-filters { margin-bottom: 8px; }
+.archive-filters input, .archive-filters select { width: 100%; }
+
+/* Карточка записи и история движений */
+.debt-history-title { margin: 14px 0 6px; font-size: 0.95rem; }
+.debt-history-list { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; }
+.debt-history-row { align-items: center; }

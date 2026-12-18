@@ -80,8 +80,7 @@ function setupWindowChrome(): void {
   document.documentElement.classList.add('tauri');
   const appWindow = getCurrentWindow();
   document.getElementById('winMinimize')?.addEventListener('click', () => void appWindow.minimize());
-  // Крестик лишь просит закрыть окно: Rust-слой перехватывает запрос
-  // и прячет окно в трей — приложение остаётся доступным.
+  // Крестик закрывает окно и завершает приложение.
   document.getElementById('winClose')?.addEventListener('click', () => void appWindow.close());
 }
 

@@ -45,8 +45,8 @@ fn strip_native_window_frame(window: &tauri::WebviewWindow) {
 
 /// Настраивает иконку в трее: быстрый показ окна и добавление операции.
 ///
-/// Крестик окна не закрывает приложение, а прячет его в трей — «Выход»
-/// в меню трея завершает процесс. Иконка трея — та же, что у окна.
+/// Крестик окна завершает приложение; трей живёт, пока приложение работает.
+/// Иконка трея — та же, что у окна.
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Показать Moneta", true, None::<&str>)?;
     let quick_add = MenuItem::with_id(app, "quick_add", "Добавить операцию", true, None::<&str>)?;
@@ -107,14 +107,6 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 #[cfg(target_os = "windows")]
                 strip_native_window_frame(&window);
-                // Крестик прячет окно в трей вместо завершения приложения.
-                let window_for_close = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        let _ = window_for_close.hide();
-                        api.prevent_close();
-                    }
-                });
             }
             let db_path = app.path().app_data_dir()?.join("moneta.db");
             let app_state =

@@ -13,10 +13,14 @@ use rusqlite::Connection;
 use crate::error::{MonetaError, MonetaResult};
 
 /// Номер текущей версии схемы.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Создаёт (или открывает) базу в указанном файле, применяет все недостающие
 /// миграции и включает внешние ключи. Вызывать один раз при старте приложения.
+///
+/// Перед обновлением существующей базы на новую версию схемы автоматически
+/// создаётся резервная копия (`VACUUM INTO`) рядом с файлом базы: если
+/// миграция упала, данные можно восстановить из копии без потерь.
 pub fn open_and_migrate(path: &Path) -> MonetaResult<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -24,8 +28,45 @@ pub fn open_and_migrate(path: &Path) -> MonetaResult<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
     register_unicode_functions(&conn)?;
+    let version = read_user_version(&conn)?;
+    if (1..SCHEMA_VERSION).contains(&version) {
+        backup_before_upgrade(&conn, path, version)?;
+    }
     migrate(&conn)?;
     Ok(conn)
+}
+
+/// Снимок базы перед обновлением схемы: `<имя>.backup-v<старая>-<метка>.db`.
+/// Ошибка копирования прерывает обновление — база остаётся на старой версии.
+fn backup_before_upgrade(conn: &Connection, path: &Path, version: u32) -> MonetaResult<()> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("moneta");
+    let backup_path =
+        path.with_file_name(format!("{stem}.backup-v{version}-{}.db", timestamp_stamp()));
+    conn.execute(
+        "VACUUM INTO ?1",
+        rusqlite::params![backup_path.to_string_lossy()],
+    )?;
+    Ok(())
+}
+
+/// Метка времени YYYYMMDD-HHMMSS (UTC) для имён резервных копий.
+fn timestamp_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let day = crate::analytics::date_from_epoch((secs / 86_400) as i64).replace('-', "");
+    let rest = secs % 86_400;
+    format!(
+        "{}-{:02}{:02}{:02}",
+        day,
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
 }
 
 /// Открывает базу в памяти (для тестов).
@@ -70,9 +111,21 @@ fn migrate(conn: &Connection) -> MonetaResult<()> {
         )));
     }
     if version < SCHEMA_VERSION {
-        for step in MIGRATIONS.iter().skip(version as usize) {
-            apply_step(conn, step)?;
-        }
+        // Перестройка таблиц с внешними ключами (v5) выполняется при
+        // выключенном контроле FK: PRAGMA foreign_keys игнорируется внутри
+        // транзакции, а DROP TABLE родительской таблицы при включённых FK
+        // каскадно удалил бы всю историю платежей. Контроль возвращается
+        // сразу после шагов; существующие данные не перепроверяются и
+        // остаются валидными.
+        conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+        let result = (|| -> MonetaResult<()> {
+            for step in MIGRATIONS.iter().skip(version as usize) {
+                apply_step(conn, step)?;
+            }
+            Ok(())
+        })();
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        result?;
     }
     Ok(())
 }
@@ -123,7 +176,141 @@ const MIGRATIONS: &[Migration] = &[
         version: 4,
         apply: migrate_v4,
     },
+    Migration {
+        version: 5,
+        apply: migrate_v5,
+    },
 ];
+
+/// Публично для смоук-сценариев обновления (examples/smoke_v5.rs).
+///
+/// Схема v5: активные записи и архив (кредиты, личные долги, долги мне, вклады).
+///
+/// Что меняется:
+/// 1. Таблица `debts` перестраивается: тип `credit` делится на
+///    `bank_credit` (банковский кредит) и `personal_debt` (я должен),
+///    добавляется `receivable` (мне должны). Появляются статусы
+///    `active` / `completed` / `archived`, имя контрагента (`person`),
+///    даты закрытия и архивации. Старые закрытые записи становятся
+///    архивными (status = archived), открытые — активными; суммы и
+///    история платежей не переписываются.
+/// 2. `debt_payments` дополняется типом движения (`disbursement` —
+///    выдача/получение, `payment` — платёж, `topup` — пополнение вклада,
+///    `withdrawal` — снятие, `interest` — проценты), суммой снятия,
+///    связанным счётом и подписанным эффектом на его баланс. История
+///    платежей старых записей сохраняется как есть: их движения не были
+///    привязаны к счетам, поэтому ничего не дублируется.
+/// 3. Для каждой старой записи создаётся стартовая строка истории
+///    (получение кредита / открытие вклада) с датой открытия.
+/// 4. Добавляются категории для процентов: «Проценты по кредитам»
+///    (расход) и «Проценты по вкладам и займам» (доход).
+pub fn migrate_v5(conn: &Connection) -> MonetaResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE debts_v5 (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            -- bank_credit (банковский кредит) | personal_debt (я должен) |
+            -- receivable (мне должны) | deposit (вклад)
+            kind           TEXT NOT NULL CHECK (kind IN ('bank_credit','personal_debt','receivable','deposit')),
+            name           TEXT NOT NULL,
+            -- Имя контрагента для личных долгов и займов друзьям.
+            person         TEXT NOT NULL DEFAULT '',
+            principal_minor INTEGER NOT NULL CHECK (principal_minor > 0),
+            annual_rate_bp INTEGER NOT NULL CHECK (annual_rate_bp >= 0),
+            start_date     TEXT NOT NULL,
+            payment_day    INTEGER CHECK (payment_day IS NULL OR (payment_day BETWEEN 1 AND 31)),
+            payment_minor  INTEGER CHECK (payment_minor IS NULL OR payment_minor > 0),
+            note           TEXT NOT NULL DEFAULT '',
+            icon           TEXT NOT NULL DEFAULT 'landmark',
+            color          TEXT NOT NULL DEFAULT 'red',
+            -- Совместимость: 1, если запись не активна (completed/archived).
+            is_closed      INTEGER NOT NULL DEFAULT 0,
+            account_id     INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            -- active (в работе) | completed (фактически завершена) | archived.
+            status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','completed','archived')),
+            -- Дата фактического закрытия (последний платёж / ручное завершение).
+            closed_at      TEXT,
+            -- Дата архивации (автоматом или вручную).
+            archived_at    TEXT,
+            created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        INSERT INTO debts_v5 (id, kind, name, person, principal_minor, annual_rate_bp,
+            start_date, payment_day, payment_minor, note, icon, color, is_closed,
+            account_id, status, closed_at, archived_at, created_at, updated_at)
+        SELECT id,
+            CASE kind WHEN 'credit' THEN 'bank_credit' ELSE 'deposit' END,
+            name, '', principal_minor, annual_rate_bp, start_date, payment_day,
+            payment_minor, note, icon, color, is_closed, account_id,
+            CASE WHEN is_closed = 1 THEN 'archived' ELSE 'active' END,
+            CASE WHEN is_closed = 1 THEN updated_at ELSE NULL END,
+            CASE WHEN is_closed = 1 THEN updated_at ELSE NULL END,
+            created_at, updated_at
+        FROM debts;
+        DROP TABLE debts;
+        ALTER TABLE debts_v5 RENAME TO debts;
+        CREATE INDEX idx_debts_status ON debts(status, kind);
+        CREATE INDEX idx_debts_account ON debts(account_id);
+
+        ALTER TABLE debt_payments ADD COLUMN payment_type TEXT NOT NULL DEFAULT 'payment'
+            CHECK (payment_type IN ('disbursement','payment','topup','withdrawal','interest'));
+        ALTER TABLE debt_payments ADD COLUMN withdrawal_part_minor INTEGER NOT NULL DEFAULT 0
+            CHECK (withdrawal_part_minor >= 0);
+        -- Счёт движения и подписанный эффект на его баланс (копейки):
+        -- целостность контролирует доменный слой, как и для операций.
+        ALTER TABLE debt_payments ADD COLUMN account_id INTEGER;
+        ALTER TABLE debt_payments ADD COLUMN account_delta_minor INTEGER NOT NULL DEFAULT 0;
+        -- Операция дохода/расхода для процентных частей, если платёж прошёл через счёт.
+        ALTER TABLE debt_payments ADD COLUMN transaction_id INTEGER;
+        CREATE INDEX idx_debt_payments_type ON debt_payments(debt_id, payment_type, payment_date);
+
+        -- Старые платежи по вкладам были пополнениями.
+        UPDATE debt_payments SET payment_type = 'topup'
+         WHERE payment_type = 'payment'
+           AND debt_id IN (SELECT id FROM debts WHERE kind = 'deposit');
+        "#,
+    )?;
+
+    // Стартовые строки истории для старых записей: получение кредита /
+    // выдача долга / открытие вклада. Эффект на счёт не проставляется —
+    // старые записи не двигали балансы, и переписывать историю нельзя.
+    conn.execute_batch(
+        r#"
+        INSERT INTO debt_payments (debt_id, payment_date, principal_part_minor,
+            interest_part_minor, note, payment_type, withdrawal_part_minor,
+            account_id, account_delta_minor, transaction_id)
+        SELECT id, start_date, principal_minor, 0, '', 'disbursement', 0, NULL, 0, NULL
+        FROM debts WHERE kind != 'deposit';
+
+        INSERT INTO debt_payments (debt_id, payment_date, principal_part_minor,
+            interest_part_minor, note, payment_type, withdrawal_part_minor,
+            account_id, account_delta_minor, transaction_id)
+        SELECT id, start_date, principal_minor, 0, '', 'topup', 0, NULL, 0, NULL
+        FROM debts WHERE kind = 'deposit';
+        "#,
+    )?;
+
+    // Категории процентов: расход по кредитам и доход по вкладам/займам.
+    seed_interest_categories(conn)?;
+    Ok(())
+}
+
+/// Создаёт категории для процентных частей, если их ещё нет.
+fn seed_interest_categories(conn: &Connection) -> MonetaResult<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO categories (name, type, icon, color, is_default, sort_order) \
+         VALUES ('Проценты по кредитам', 'expense', 'percent', 'red', 0, \
+                 (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories WHERE type = 'expense'))",
+        [],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO categories (name, type, icon, color, is_default, sort_order) \
+         VALUES ('Проценты по вкладам и займам', 'income', 'percent', 'green', 0, \
+                 (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories WHERE type = 'income'))",
+        [],
+    )?;
+    Ok(())
+}
 
 /// Схема v4: долги, кредиты и вклады (П-4).
 ///
@@ -132,7 +319,9 @@ const MIGRATIONS: &[Migration] = &[
 /// У вклада хранится сумма и ставка; начисленные проценты считаются
 /// по датам пополнений/платежей. Платежи хранятся отдельно и ссылаются
 /// на операцию, если она создана.
-fn migrate_v4(conn: &Connection) -> MonetaResult<()> {
+/// Публично для смоук-сценариев обновления (examples/smoke_v5.rs).
+///
+pub fn migrate_v4(conn: &Connection) -> MonetaResult<()> {
     conn.execute_batch(
         r#"
         CREATE TABLE debts (
@@ -185,7 +374,9 @@ fn migrate_v4(conn: &Connection) -> MonetaResult<()> {
 /// Существующие операции и правила достаются первому счёту («Наличные»):
 /// до v3 понятия счёта не существовало, и пользователь волен перенести
 /// историю на другие счета позже.
-fn migrate_v3(conn: &Connection) -> MonetaResult<()> {
+/// Публично для смоук-сценариев обновления (examples/smoke_v5.rs).
+///
+pub fn migrate_v3(conn: &Connection) -> MonetaResult<()> {
     conn.execute_batch(
         r#"
         CREATE TABLE accounts (
@@ -240,7 +431,9 @@ fn migrate_v3(conn: &Connection) -> MonetaResult<()> {
 }
 
 /// Схема v2: повторяющиеся операции (регулярные платежи) и цели накоплений.
-fn migrate_v2(conn: &Connection) -> MonetaResult<()> {
+/// Публично для смоук-сценариев обновления (examples/smoke_v5.rs).
+///
+pub fn migrate_v2(conn: &Connection) -> MonetaResult<()> {
     conn.execute_batch(
         r#"
         CREATE TABLE recurring_transactions (
@@ -278,7 +471,9 @@ fn migrate_v2(conn: &Connection) -> MonetaResult<()> {
 }
 
 /// Схема v1: транзакции, категории, бюджеты, настройки.
-fn migrate_v1(conn: &Connection) -> MonetaResult<()> {
+/// Публично для смоук-сценариев обновления (examples/smoke_v5.rs).
+///
+pub fn migrate_v1(conn: &Connection) -> MonetaResult<()> {
     conn.execute_batch(
         r#"
         CREATE TABLE categories (
@@ -403,8 +598,8 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(expense, 9);
-        assert_eq!(income, 7);
+        assert_eq!(expense, 10);
+        assert_eq!(income, 8);
     }
 
     #[test]
@@ -414,7 +609,7 @@ mod tests {
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(count, 16);
+        assert_eq!(count, 18);
     }
 
     #[test]
@@ -603,8 +798,9 @@ mod tests {
         let credit = crate::debts::create(
             &conn,
             &crate::debts::DebtInput {
-                kind: "credit".into(),
+                kind: "bank_credit".into(),
                 name: "Микрозайм".into(),
+                person: "".into(),
                 principal_rubles: "15000".into(),
                 annual_rate_percent: "0".into(),
                 start_date: "2026-11-01".into(),
@@ -618,6 +814,118 @@ mod tests {
         )
         .unwrap();
         assert_eq!(credit.remaining_minor, 1_500_000);
+    }
+
+    #[test]
+    fn upgrade_from_v4_converts_debts_and_keeps_history() {
+        // База версии 4 (Moneta 1.4.4) обновляется до v5: старый «credit»
+        // становится «bank_credit», закрытые записи уходят в архив,
+        // история платежей сохраняется полностью.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v4.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            migrate_v1(&conn).unwrap();
+            migrate_v2(&conn).unwrap();
+            migrate_v3(&conn).unwrap();
+            migrate_v4(&conn).unwrap();
+            conn.execute_batch("PRAGMA user_version = 4;").unwrap();
+            // Открытый кредит, закрытый вклад, два платежа.
+            conn.execute_batch(
+                r#"
+                INSERT INTO debts (kind, name, principal_minor, annual_rate_bp, start_date,
+                    payment_day, payment_minor, is_closed)
+                VALUES ('credit', 'Автокредит', 60000000, 900, '2025-06-01', 10, 2500000, 0),
+                       ('deposit', 'Вклад', 30000000, 1400, '2025-01-10', NULL, NULL, 1);
+                INSERT INTO debt_payments (debt_id, payment_date, principal_part_minor, interest_part_minor)
+                VALUES ((SELECT id FROM debts WHERE name='Автокредит'), '2025-07-10', 1500000, 450000),
+                       ((SELECT id FROM debts WHERE name='Вклад'), '2025-02-10', 500000, 35000);
+                "#,
+            )
+            .unwrap();
+            drop(conn);
+        }
+        let upgraded = open_and_migrate(&path).unwrap();
+        assert_eq!(read_user_version(&upgraded).unwrap(), SCHEMA_VERSION);
+
+        // Резервная копия создана рядом с базой.
+        let backup_count = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".backup-v4-"))
+            .count();
+        assert_eq!(backup_count, 1, "должен появиться файл резервной копии");
+
+        // Открытый кредит: новый тип, активный статус, стартовая строка.
+        let (credit_id, credit_kind, credit_status): (i64, String, String) = upgraded
+            .query_row(
+                "SELECT id, kind, status FROM debts WHERE name = 'Автокредит'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(credit_kind, "bank_credit");
+        assert_eq!(credit_status, "active");
+        let disbursement: i64 = upgraded
+            .query_row(
+                "SELECT COUNT(*) FROM debt_payments WHERE debt_id = ?1 \
+                 AND payment_type = 'disbursement' AND principal_part_minor = 60000000",
+                [credit_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(disbursement, 1);
+
+        // Закрытый вклад: архив, даты закрытия и архивации заполнены.
+        let (deposit_id, deposit_status, closed_at, archived_at): (i64, String, String, String) =
+            upgraded
+                .query_row(
+                    "SELECT id, status, closed_at, archived_at FROM debts WHERE name = 'Вклад'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+        assert_eq!(deposit_status, "archived");
+        assert!(!closed_at.is_empty() && !archived_at.is_empty());
+
+        // История платежей: старые платежи на месте, вкладные стали «topup».
+        let payments: i64 = upgraded
+            .query_row("SELECT COUNT(*) FROM debt_payments", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(payments, 4); // 2 старых + 2 стартовых
+        let topups: i64 = upgraded
+            .query_row(
+                "SELECT COUNT(*) FROM debt_payments WHERE debt_id = ?1 AND payment_type = 'topup'",
+                [deposit_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(topups, 2); // старый платёж + стартовая строка открытия
+
+        // Категории процентов добавлены.
+        for (name, ty) in [
+            ("Проценты по кредитам", "expense"),
+            ("Проценты по вкладам и займам", "income"),
+        ] {
+            let found: i64 = upgraded
+                .query_row(
+                    "SELECT COUNT(*) FROM categories WHERE name = ?1 AND type = ?2",
+                    [name, ty],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(found, 1, "категория {name} должна существовать");
+        }
+
+        // История операций не задвоена: расчёт баланса счёта не изменился.
+        let balance: i64 = upgraded
+            .query_row(
+                "SELECT COALESCE((SELECT SUM(CASE WHEN t.type='income' THEN t.amount_minor ELSE -t.amount_minor END) FROM transactions t), 0)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(balance, 0);
     }
 
     #[test]

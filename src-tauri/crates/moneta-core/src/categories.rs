@@ -402,7 +402,7 @@ mod tests {
         let visible_after = list_visible(&conn, "expense").unwrap().len();
         assert_eq!(visible_before - visible_after, 1);
         // В полном списке категория остаётся.
-        assert_eq!(list(&conn).unwrap().len(), visible_before + 7);
+        assert_eq!(list(&conn).unwrap().len(), visible_before + 8);
         set_hidden(&conn, cafe_id(&conn), false).unwrap();
         assert_eq!(
             list_visible(&conn, "expense").unwrap().len(),

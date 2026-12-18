@@ -184,9 +184,11 @@ export async function renderHomeGoals(): Promise<void> {
   });
 }
 
-/** Долги и вклады на главной: до 3 записей с прогрессом погашения. */
+/** Активные долги и вклады на главной: до 3 записей с прогрессом.
+ * Завершённые и архивные записи сюда не попадают — они в архиве. */
 export async function renderHomeDebts(): Promise<void> {
-  const debts = await api.listDebts().catch(() => []);
+  const all = await api.listDebts().catch(() => []);
+  const debts = all.filter((d) => d.status === 'active');
   const section = $('#debtsSection');
   if (!debts.length) {
     section.classList.add('hidden');
@@ -197,28 +199,29 @@ export async function renderHomeDebts(): Promise<void> {
   box.innerHTML = debts
     .slice(0, 3)
     .map((d) => {
-      const progress = d.principal_minor > 0
+      const isDeposit = d.kind === 'deposit';
+      const progress = !isDeposit && d.principal_minor > 0
         ? Math.min(100, Math.round((d.paid_principal_minor / d.principal_minor) * 100))
         : 0;
-      const isCredit = d.kind === 'credit';
-      const sub = isCredit
-        ? `Остаток ${money(d.remaining_rubles)} из ${money(d.principal_rubles)}${d.is_closed ? ' · погашен' : ''}`
-        : `Вклад ${money(d.principal_rubles)} · проценты ${money(d.accrued_interest_minor / 100)}${d.is_closed ? ' · закрыт' : ''}`;
-      return `<article class="goal-row debt-row-home ${d.is_closed ? 'goal-done' : ''}" data-id="${d.id}">
+      const title = d.person ? `${escapeHtml(d.name)} — ${escapeHtml(d.person)}` : escapeHtml(d.name);
+      const sub = isDeposit
+        ? `Вклад ${money(d.remaining_rubles)} · проценты ${money(d.accrued_interest_minor / 100)}`
+        : `Остаток ${money(d.remaining_rubles)} из ${money(d.principal_rubles)}`;
+      return `<article class="goal-row debt-row-home" data-id="${d.id}">
         <span class="transaction-icon" style="${iconStyle(d.color)}"><i data-lucide="${escapeHtml(d.icon)}"></i></span>
         <div class="goal-info">
-          <b>${escapeHtml(d.name)}</b>
+          <b>${title}</b>
           <small>${sub}</small>
-          <div class="progress-track"><i style="${isCredit ? '' : 'background:var(--green)'}"></i></div>
+          <div class="progress-track"><i style="${isDeposit ? 'background:var(--green)' : ''}"></i></div>
         </div>
-        <strong class="goal-percent">${isCredit ? (d.is_closed ? '✓' : `${progress}%`) : `${d.annual_rate_percent.toFixed(1).replace('.', ',')}%`}</strong>
+        <strong class="goal-percent">${isDeposit ? `${d.annual_rate_percent.toFixed(1).replace('.', ',')}%` : `${progress}%`}</strong>
       </article>`;
     })
     .join('');
   box.querySelectorAll<HTMLElement>('.progress-track i').forEach((fill, i) => {
     const d = debts[i];
     if (!d) return;
-    const progress = d.principal_minor > 0
+    const progress = d.kind !== 'deposit' && d.principal_minor > 0
       ? Math.min(100, (d.paid_principal_minor / d.principal_minor) * 100)
       : 0;
     animateProgress(fill, progress);

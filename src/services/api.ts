@@ -239,14 +239,20 @@ export interface GoalInput {
   color: string;
 }
 
-// ---- Долги, кредиты и вклады (П-4) ----
+// ---- Долги, займы и вклады: активные записи и архив (v5) ----
 
-export type DebtKind = 'credit' | 'deposit';
+/** Тип записи: банковский кредит, «я должен», «мне должны», вклад. */
+export type DebtKind = 'bank_credit' | 'personal_debt' | 'receivable' | 'deposit';
+
+/** Статус: в работе, фактически завершена, в архиве. */
+export type DebtStatus = 'active' | 'completed' | 'archived';
 
 export interface Debt {
   id: number;
   kind: DebtKind;
   name: string;
+  /** Контрагент для личных долгов и займов. */
+  person: string;
   principal_minor: number;
   principal_rubles: number;
   annual_rate_bp: number;
@@ -257,14 +263,24 @@ export interface Debt {
   note: string;
   icon: string;
   color: string;
-  is_closed: boolean;
   account_id: number | null;
   account_name: string | null;
+  status: DebtStatus;
+  /** Совместимость: true для completed и archived. */
+  is_closed: boolean;
+  closed_at: string | null;
+  archived_at: string | null;
+  /** Кредит/долг: выплачено тела. Вклад: внесено всего. */
   paid_principal_minor: number;
+  /** Кредит: уплачено процентов. Вклад: начислено. Займ: получено. */
   paid_interest_minor: number;
+  /** Вклад: снято. */
+  withdrawn_minor: number;
+  /** Кредит/долг: остаток. Вклад: сумма вклада с процентами. */
   remaining_minor: number;
   remaining_rubles: number;
   total_paid_minor: number;
+  /** Вклад: начисленные (капитализированные) проценты. */
   accrued_interest_minor: number;
   next_payment_date: string | null;
 }
@@ -272,6 +288,7 @@ export interface Debt {
 export interface DebtInput {
   kind: DebtKind;
   name: string;
+  person?: string;
   principal_rubles: string;
   annual_rate_percent: string;
   start_date: string;
@@ -283,20 +300,38 @@ export interface DebtInput {
   account_id?: number | null;
 }
 
+/** Тип движения в истории: стартовое, платёж, пополнение, снятие, проценты. */
+export type DebtPaymentType = 'disbursement' | 'payment' | 'topup' | 'withdrawal' | 'interest';
+
 export interface DebtPayment {
   id: number;
   debt_id: number;
   payment_date: string;
+  payment_type: DebtPaymentType;
   principal_part_minor: number;
   interest_part_minor: number;
+  withdrawal_part_minor: number;
+  account_id: number | null;
+  /** Подписанный эффект на баланс счёта, копейки. */
+  account_delta_minor: number;
+  /** Сумма движения для отображения, копейки. */
+  total_minor: number;
+  /** Остаток (сумма вклада) после движения. */
+  remaining_after_minor: number;
   note: string;
 }
 
 export interface DebtPaymentInput {
   payment_date: string;
-  principal_rubles: string;
-  interest_rubles: string;
-  note: string;
+  /** Тело платежа / возврат / пополнение. */
+  principal_rubles?: string;
+  /** Проценты (уплаченные или начисленные). */
+  interest_rubles?: string;
+  /** Снятие с вклада. */
+  withdrawal_rubles?: string;
+  /** Счёт движения; по умолчанию — счёт записи. */
+  account_id?: number | null;
+  note?: string;
 }
 
 export interface BudgetCopyResult {
@@ -524,8 +559,19 @@ export const api = {
   deleteDebt(id: number): Promise<boolean> {
     return call('delete_debt', { id });
   },
-  setDebtClosed(id: number, closed: boolean): Promise<Debt> {
-    return call('set_debt_closed', { id, closed });
+  /** Завершает запись вручную (долг выплачен, вклад закрыт). */
+  setDebtCompleted(id: number, closedDate?: string): Promise<Debt> {
+    return call('set_debt_completed', { id, closedDate });
+  },
+
+  /** Архивирует запись вручную — в том числе с остатком. */
+  setDebtArchived(id: number, archivedDate?: string): Promise<Debt> {
+    return call('set_debt_archived', { id, archivedDate });
+  },
+
+  /** Возвращает запись из архива или из завершённых. */
+  reopenDebt(id: number): Promise<Debt> {
+    return call('reopen_debt', { id });
   },
   addDebtPayment(debtId: number, input: DebtPaymentInput): Promise<Debt> {
     return call('add_debt_payment', { debtId, input });

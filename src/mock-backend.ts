@@ -27,7 +27,63 @@ import type {
   TransferInput,
   TrendPoint,
   TxType,
+  DebtInput,
+  DebtPaymentInput,
 } from './services/api';
+
+/** Парсит ставку «12.5» в сотые доли процента (мок). */
+function parseMockRate(text: string): number {
+  const normalized = text.trim().replace(',', '.');
+  const rate = normalized === '' ? 0 : Number(normalized);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+    throw new Error('Ставка должна быть от 0 до 100%');
+  }
+  return Math.round(rate * 100);
+}
+
+/** Сегодняшняя дата UTC в YYYY-MM-DD (мок). */
+function todayIsoMock(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** Подписанный эффект движения по долгу на баланс счёта (мок). */
+function matchDebtDelta(
+  kind: MockDebt['kind'],
+  paymentType: MockDebtPayment['payment_type'],
+  principal: number,
+  withdrawal: number,
+): number {
+  if (paymentType === 'disbursement') {
+    return kind === 'receivable' ? -principal : principal;
+  }
+  if (paymentType === 'payment') {
+    return kind === 'receivable' ? principal : -principal;
+  }
+  if (paymentType === 'topup') return -principal;
+  if (paymentType === 'withdrawal') return withdrawal;
+  return 0; // проценты вклада капитализируются внутри вклада
+}
+
+/** Находит или создаёт категорию по названию и типу (мок). */
+function ensureMockCategory(db: MockDb, name: string, type: TxType): number {
+  const existing = db.categories.find(
+    (c) => c.name.toLowerCase() === name.toLowerCase() && c.type === type,
+  );
+  if (existing) return existing.id;
+  const created: MockCategory = {
+    id: ++db.nextId,
+    name,
+    type,
+    icon: 'percent',
+    color: type === 'expense' ? 'red' : 'green',
+    is_default: false,
+    is_hidden: false,
+    sort_order:
+      Math.max(0, ...db.categories.filter((c) => c.type === type).map((c) => c.sort_order)) + 1,
+  };
+  db.categories.push(created);
+  return created.id;
+}
 
 interface MockCategory {
   id: number;
@@ -102,8 +158,9 @@ interface MockGoal {
 
 interface MockDebt {
   id: number;
-  kind: 'credit' | 'deposit';
+  kind: 'bank_credit' | 'personal_debt' | 'receivable' | 'deposit';
   name: string;
+  person: string;
   principal_minor: number;
   annual_rate_bp: number;
   start_date: string;
@@ -112,7 +169,11 @@ interface MockDebt {
   note: string;
   icon: string;
   color: string;
+  /** active | completed | archived */
+  status: 'active' | 'completed' | 'archived';
   is_closed: boolean;
+  closed_at: string | null;
+  archived_at: string | null;
   account_id: number | null;
   created_at: string;
   updated_at: string;
@@ -122,8 +183,15 @@ interface MockDebtPayment {
   id: number;
   debt_id: number;
   payment_date: string;
+  /** disbursement | payment | topup | withdrawal | interest */
+  payment_type: 'disbursement' | 'payment' | 'topup' | 'withdrawal' | 'interest';
   principal_part_minor: number;
   interest_part_minor: number;
+  withdrawal_part_minor: number;
+  account_id: number | null;
+  account_delta_minor: number;
+  /** Операция дохода/расхода для процентных частей (если была). */
+  transaction_id: number | null;
   note: string;
   created_at: string;
 }
@@ -399,8 +467,9 @@ interface GoalDto {
 
 interface DebtDto {
   id: number;
-  kind: 'credit' | 'deposit';
+  kind: 'bank_credit' | 'personal_debt' | 'receivable' | 'deposit';
   name: string;
+  person: string;
   principal_minor: number;
   principal_rubles: number;
   annual_rate_bp: number;
@@ -411,11 +480,15 @@ interface DebtDto {
   note: string;
   icon: string;
   color: string;
-  is_closed: boolean;
   account_id: number | null;
   account_name: string | null;
+  status: 'active' | 'completed' | 'archived';
+  is_closed: boolean;
+  closed_at: string | null;
+  archived_at: string | null;
   paid_principal_minor: number;
   paid_interest_minor: number;
+  withdrawn_minor: number;
   remaining_minor: number;
   remaining_rubles: number;
   total_paid_minor: number;
@@ -423,16 +496,39 @@ interface DebtDto {
   next_payment_date: string | null;
 }
 
-function debtDto(db: MockDb, d: MockDebt): DebtDto {
-  const payments = db.debtPayments.filter((p) => p.debt_id === d.id);
-  const paidPrincipal = payments.reduce((s, p) => s + p.principal_part_minor, 0);
+/** Сумма вклада: пополнения + проценты − снятия. Остаток долга: тело минус платежи. */
+function debtSums(db: MockDb, debt: MockDebt) {
+  const payments = db.debtPayments.filter((p) => p.debt_id === debt.id);
+  const paidPrincipal = payments
+    .filter((p) => p.payment_type === 'payment')
+    .reduce((s, p) => s + p.principal_part_minor, 0);
   const paidInterest = payments.reduce((s, p) => s + p.interest_part_minor, 0);
-  const remaining = Math.max(0, d.principal_minor - paidPrincipal);
+  const withdrawn = payments
+    .filter((p) => p.payment_type === 'withdrawal')
+    .reduce((s, p) => s + p.withdrawal_part_minor, 0);
+  const topups = payments
+    .filter((p) => p.payment_type === 'topup')
+    .reduce((s, p) => s + p.principal_part_minor, 0);
+  return { paidPrincipal, paidInterest, withdrawn, topups };
+}
+
+function debtDto(db: MockDb, d: MockDebt): DebtDto {
+  const { paidPrincipal, paidInterest, withdrawn, topups } = debtSums(db, d);
+  const isDeposit = d.kind === 'deposit';
+  const remaining = isDeposit
+    ? Math.max(0, topups + paidInterest - withdrawn)
+    : Math.max(0, d.principal_minor - paidPrincipal);
   const account = d.account_id != null ? db.accounts.find((a) => a.id === d.account_id) : undefined;
+  const lastPayment = db.debtPayments
+    .filter((p) => p.debt_id === d.id && p.payment_type === 'payment')
+    .map((p) => p.payment_date)
+    .sort()
+    .at(-1);
   return {
     id: d.id,
     kind: d.kind,
     name: d.name,
+    person: d.person,
     principal_minor: d.principal_minor,
     principal_rubles: d.principal_minor / 100,
     annual_rate_bp: d.annual_rate_bp,
@@ -443,28 +539,33 @@ function debtDto(db: MockDb, d: MockDebt): DebtDto {
     note: d.note,
     icon: d.icon,
     color: d.color,
-    is_closed: d.is_closed,
     account_id: d.account_id,
     account_name: account?.name ?? null,
-    paid_principal_minor: paidPrincipal,
+    status: d.status,
+    is_closed: d.is_closed,
+    closed_at: d.closed_at,
+    archived_at: d.archived_at,
+    paid_principal_minor: isDeposit ? topups : paidPrincipal,
     paid_interest_minor: paidInterest,
+    withdrawn_minor: withdrawn,
     remaining_minor: remaining,
     remaining_rubles: remaining / 100,
-    total_paid_minor: paidPrincipal + paidInterest,
-    accrued_interest_minor: paidInterest,
+    total_paid_minor: isDeposit ? paidInterest : paidPrincipal + paidInterest,
+    accrued_interest_minor: isDeposit ? paidInterest : 0,
     next_payment_date:
-      d.kind === 'credit' && !d.is_closed && d.payment_day != null
-        ? nextPaymentDateMock(d.start_date, d.payment_day)
+      !isDeposit && d.status === 'active' && d.payment_day != null
+        ? nextPaymentDateMock(lastPayment ?? d.start_date, d.payment_day)
         : null,
   };
 }
 
-/** Ближайшая дата платежа в месяце открытия (упрощение для мока). */
-function nextPaymentDateMock(start: string, day: number): string {
-  const [y, m] = start.split('-').map(Number);
-  const last = new Date(y!, m!, 0).getDate();
+/** Ближайшая дата платежа: месяц после базовой даты, день из записи. */
+function nextPaymentDateMock(base: string, day: number): string {
+  const [y, m] = base.split('-').map(Number);
+  const next = m === 12 ? { yy: y! + 1, mm: 1 } : { yy: y!, mm: m! + 1 };
+  const last = new Date(next.yy, next.mm, 0).getDate();
   const d = Math.min(day, last);
-  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  return `${String(next.yy).padStart(4, '0')}-${String(next.mm).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
 function monthBounds(month: string): [string, string] {
@@ -609,7 +710,12 @@ export function createMockHandlers(): Record<string, Handler> {
           const outgoing = db.transfers
             .filter((x) => x.from_account_id === a.id)
             .reduce((s, x) => s + x.amount_minor, 0);
-          const balance = income - expense + incoming - outgoing;
+          // Движения долгов: кредиты, займы и вклады меняют баланс,
+          // но не аналитику (проценты идут отдельными операциями).
+          const debtMoves = db.debtPayments
+            .filter((p) => p.account_id === a.id)
+            .reduce((s, p) => s + p.account_delta_minor, 0);
+          const balance = income - expense + incoming - outgoing + debtMoves;
           return { ...a, is_archived: Boolean(a.is_archived), balance_minor: balance, balance_rubles: rubles(balance) } satisfies Account;
         });
     },
@@ -655,7 +761,9 @@ export function createMockHandlers(): Record<string, Handler> {
       const usage =
         db.transactions.filter((t) => t.account_id === id).length +
         db.transfers.filter((x) => x.from_account_id === id || x.to_account_id === id).length +
-        db.recurring.filter((r) => r.account_id === id).length;
+        db.recurring.filter((r) => r.account_id === id).length +
+        db.debtPayments.filter((p) => p.account_id === id).length +
+        db.debts.filter((d) => d.account_id === id).length;
       return { can_delete: usage === 0, usage_count: usage };
     },
 
@@ -663,7 +771,9 @@ export function createMockHandlers(): Record<string, Handler> {
       const usage =
         db.transactions.filter((t) => t.account_id === id).length +
         db.transfers.filter((x) => x.from_account_id === id || x.to_account_id === id).length +
-        db.recurring.filter((r) => r.account_id === id).length;
+        db.recurring.filter((r) => r.account_id === id).length +
+        db.debtPayments.filter((p) => p.account_id === id).length +
+        db.debts.filter((d) => d.account_id === id).length;
       if (usage > 0) {
         throw new Error(`Счёт используется в ${usage} записях. Заархивируйте его, чтобы скрыть из интерфейса.`);
       }
@@ -1228,90 +1338,173 @@ export function createMockHandlers(): Record<string, Handler> {
       };
     },
 
-    // ---------- Долги, кредиты и вклады (мок, П-4) ----------
+    // ---------- Долги, займы и вклады: активные записи и архив (мок) ----------
 
-    list_debts: () => db.debts.map((d) => debtDto(db, d)),
+    list_debts: () =>
+      db.debts
+        .slice()
+        .sort((a, b) => {
+          const activeA = a.status === 'active' ? 0 : 1;
+          const activeB = b.status === 'active' ? 0 : 1;
+          if (activeA !== activeB) return activeA - activeB;
+          if (activeA === 0) return a.id - b.id;
+          const dateA = a.closed_at ?? a.archived_at ?? a.updated_at;
+          const dateB = b.closed_at ?? b.archived_at ?? b.updated_at;
+          return dateB.localeCompare(dateA) || b.id - a.id;
+        })
+        .map((d) => debtDto(db, d)),
 
     create_debt: ({ input }) => {
-      const inp = input as {
-        kind: 'credit' | 'deposit'; name: string; principal_rubles: string;
-        annual_rate_percent: string; start_date: string; payment_day?: number | null;
-        payment_rubles?: string | null; note: string; icon: string; color: string;
-        account_id?: number | null;
-      };
-      if (inp.kind !== 'credit' && inp.kind !== 'deposit') throw new Error('Тип записи: credit или deposit');
+      const inp = input as DebtInput;
+      if (!['bank_credit', 'personal_debt', 'receivable', 'deposit'].includes(inp.kind)) {
+        throw new Error('Неизвестный тип записи');
+      }
       const name = inp.name.trim();
       if (!name) throw new Error('Введите название');
       if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.start_date)) throw new Error('Некорректная дата');
-      const rate = inp.annual_rate_percent.trim() === '' ? 0 : Number(inp.annual_rate_percent.replace(',', '.'));
-      if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new Error('Ставка должна быть от 0 до 100%');
+      const rate = parseMockRate(inp.annual_rate_percent);
+      const principal = minorFromRubles(inp.principal_rubles);
       let account: number | null = null;
-      if (inp.account_id != null) {
-        account = resolveMockAccount(db, inp.account_id).id;
-      }
+      if (inp.account_id != null) account = resolveMockAccount(db, inp.account_id).id;
+      const isDeposit = inp.kind === 'deposit';
       const created: MockDebt = {
         id: ++db.nextId,
         kind: inp.kind,
         name,
-        principal_minor: minorFromRubles(inp.principal_rubles),
-        annual_rate_bp: Math.round(rate * 100),
+        person: (inp.person ?? '').trim(),
+        principal_minor: principal,
+        annual_rate_bp: rate,
         start_date: inp.start_date,
-        payment_day: inp.kind === 'credit' ? (inp.payment_day ?? null) : null,
-        payment_minor: inp.kind === 'credit' && inp.payment_rubles ? minorFromRubles(inp.payment_rubles) : null,
+        payment_day: isDeposit ? null : (inp.payment_day ?? null),
+        payment_minor: !isDeposit && inp.payment_rubles ? minorFromRubles(inp.payment_rubles) : null,
         note: inp.note.trim(),
-        icon: inp.icon || (inp.kind === 'credit' ? 'landmark' : 'piggy-bank'),
-        color: inp.color || (inp.kind === 'credit' ? 'red' : 'green'),
+        icon: inp.icon || (isDeposit ? 'piggy-bank' : inp.kind === 'receivable' ? 'handshake' : 'landmark'),
+        color: inp.color || (isDeposit ? 'green' : inp.kind === 'receivable' ? 'blue' : 'red'),
+        status: 'active',
         is_closed: false,
+        closed_at: null,
+        archived_at: null,
         account_id: account,
         created_at: nowIso(),
         updated_at: nowIso(),
       };
       db.debts.push(created);
+      // Стартовое движение: получение кредита/денег в долг — приход,
+      // выдача займа и открытие вклада — расход баланса (не аналитики).
+      const delta = inp.kind === 'deposit' || inp.kind === 'receivable' ? -principal : principal;
+      db.debtPayments.push({
+        id: ++db.nextId,
+        debt_id: created.id,
+        payment_date: inp.start_date,
+        payment_type: isDeposit ? 'topup' : 'disbursement',
+        principal_part_minor: principal,
+        interest_part_minor: 0,
+        withdrawal_part_minor: 0,
+        account_id: account,
+        account_delta_minor: account != null ? delta : 0,
+        transaction_id: null,
+        note: '',
+        created_at: nowIso(),
+      });
       saveDb(db);
       return debtDto(db, created);
     },
 
     update_debt: ({ id, input }) => {
       const debt = db.debts.find((d) => d.id === id);
-      if (!debt) throw new Error('Кредит/вклад не найден');
-      const inp = input as {
-        kind: 'credit' | 'deposit'; name: string; principal_rubles: string;
-        annual_rate_percent: string; start_date: string; payment_day?: number | null;
-        payment_rubles?: string | null; note: string; icon: string; color: string;
-        account_id?: number | null;
-      };
-      const rate = inp.annual_rate_percent.trim() === '' ? 0 : Number(inp.annual_rate_percent.replace(',', '.'));
-      if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new Error('Ставка должна быть от 0 до 100%');
+      if (!debt) throw new Error('Запись не найдена');
+      const inp = input as DebtInput;
+      const rate = parseMockRate(inp.annual_rate_percent);
+      const isDeposit = inp.kind === 'deposit';
+      const openingId = db.debtPayments
+        .filter((p) => p.debt_id === id && p.payment_type === (debt.kind === 'deposit' ? 'topup' : 'disbursement'))
+        .sort((a, b) => a.payment_date.localeCompare(b.payment_date) || a.id - b.id)[0]?.id;
+      if (inp.kind !== debt.kind && openingId != null) {
+        const history = db.debtPayments.filter((p) => p.debt_id === id && p.id !== openingId).length;
+        if (history > 0) throw new Error('Нельзя менять тип записи с историей платежей');
+      }
+      const principal = minorFromRubles(inp.principal_rubles);
       Object.assign(debt, {
         kind: inp.kind,
         name: inp.name.trim(),
-        principal_minor: minorFromRubles(inp.principal_rubles),
-        annual_rate_bp: Math.round(rate * 100),
+        person: (inp.person ?? '').trim(),
+        principal_minor: principal,
+        annual_rate_bp: rate,
         start_date: inp.start_date,
-        payment_day: inp.kind === 'credit' ? (inp.payment_day ?? null) : null,
-        payment_minor: inp.kind === 'credit' && inp.payment_rubles ? minorFromRubles(inp.payment_rubles) : null,
+        payment_day: isDeposit ? null : (inp.payment_day ?? null),
+        payment_minor: !isDeposit && inp.payment_rubles ? minorFromRubles(inp.payment_rubles) : null,
         note: inp.note.trim(),
         icon: inp.icon || debt.icon,
         color: inp.color || debt.color,
         account_id: inp.account_id != null ? resolveMockAccount(db, inp.account_id).id : null,
         updated_at: nowIso(),
       });
+      // Стартовая строка хранит первоначальную сумму — синхронизируем.
+      if (openingId != null) {
+        const opening = db.debtPayments.find((p) => p.id === openingId)!;
+        opening.principal_part_minor = principal;
+        opening.account_id = debt.account_id;
+        opening.account_delta_minor = debt.account_id == null
+          ? 0
+          : debt.kind === 'deposit' || debt.kind === 'receivable'
+            ? -principal
+            : principal;
+      }
       saveDb(db);
       return debtDto(db, debt);
     },
 
     delete_debt: ({ id }) => {
       const before = db.debts.length;
+      // Связанные операции процентов удаляются вместе с записью.
+      const txIds = db.debtPayments
+        .filter((p) => p.debt_id === id && p.transaction_id != null)
+        .map((p) => p.transaction_id!);
+      db.transactions = db.transactions.filter((t) => !txIds.includes(t.id));
       db.debts = db.debts.filter((d) => d.id !== id);
       db.debtPayments = db.debtPayments.filter((p) => p.debt_id !== id);
       saveDb(db);
       return db.debts.length < before;
     },
 
-    set_debt_closed: ({ id, closed }) => {
+    set_debt_completed: ({ id, closedDate }) => {
       const debt = db.debts.find((d) => d.id === id);
-      if (!debt) throw new Error('Кредит/вклад не найден');
-      debt.is_closed = Boolean(closed);
+      if (!debt) throw new Error('Запись не найдена');
+      if (debt.status === 'archived') throw new Error('Запись в архиве: сначала восстановите её');
+      debt.status = 'completed';
+      debt.closed_at = typeof closedDate === 'string' && closedDate ? closedDate : todayIsoMock();
+      debt.is_closed = true;
+      debt.updated_at = nowIso();
+      saveDb(db);
+      return debtDto(db, debt);
+    },
+
+    set_debt_archived: ({ id, archivedDate }) => {
+      const debt = db.debts.find((d) => d.id === id);
+      if (!debt) throw new Error('Запись не найдена');
+      if (debt.status === 'archived') throw new Error('Запись уже в архиве');
+      debt.status = 'archived';
+      debt.archived_at = typeof archivedDate === 'string' && archivedDate ? archivedDate : todayIsoMock();
+      debt.is_closed = true;
+      debt.updated_at = nowIso();
+      saveDb(db);
+      return debtDto(db, debt);
+    },
+
+    reopen_debt: ({ id }) => {
+      const debt = db.debts.find((d) => d.id === id);
+      if (!debt) throw new Error('Запись не найдена');
+      if (debt.status === 'active') throw new Error('Запись уже в работе');
+      const sums = debtSums(db, debt);
+      const remaining = debt.kind === 'deposit'
+        ? Math.max(0, sums.topups + sums.paidInterest - sums.withdrawn)
+        : Math.max(0, debt.principal_minor - sums.paidPrincipal);
+      // Завершённая всегда возвращается в работу; из архива запись
+      // с нулевым остатком становится завершённой, с остатком — активной.
+      debt.status = debt.status === 'completed' || remaining > 0 ? 'active' : 'completed';
+      if (debt.status === 'active') debt.closed_at = null;
+      debt.archived_at = null;
+      debt.is_closed = debt.status !== 'active';
       debt.updated_at = nowIso();
       saveDb(db);
       return debtDto(db, debt);
@@ -1319,32 +1512,104 @@ export function createMockHandlers(): Record<string, Handler> {
 
     add_debt_payment: ({ debtId, input }) => {
       const debt = db.debts.find((d) => d.id === debtId);
-      if (!debt) throw new Error('Кредит/вклад не найден');
-      if (debt.is_closed) throw new Error('Запись закрыта: платёж невозможен');
-      const inp = input as { payment_date: string; principal_rubles: string; interest_rubles: string; note: string };
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.payment_date)) throw new Error('Некорректная дата');
-      const principal = minorFromRubles(inp.principal_rubles);
-      const interest = inp.interest_rubles.trim() === '' || Number(inp.interest_rubles) === 0
-        ? 0
-        : minorFromRubles(inp.interest_rubles);
-      const paid = db.debtPayments
-        .filter((p) => p.debt_id === debt.id)
-        .reduce((s, p) => s + p.principal_part_minor, 0);
-      const remaining = Math.max(0, debt.principal_minor - paid);
-      if (debt.kind === 'credit' && principal > remaining) {
-        throw new Error(`Платёж в тело долга больше остатка (${(remaining / 100).toFixed(2)} ₽)`);
+      if (!debt) throw new Error('Запись не найдена');
+      if (debt.status !== 'active') {
+        throw new Error('Запись завершена или в архиве: сначала верните её в работу');
       }
+      const inp = input as DebtPaymentInput;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.payment_date)) throw new Error('Некорректная дата');
+      const sums = debtSums(db, debt);
+      const remaining = debt.kind === 'deposit'
+        ? Math.max(0, sums.topups + sums.paidInterest - sums.withdrawn)
+        : Math.max(0, debt.principal_minor - sums.paidPrincipal);
+      const principal = inp.principal_rubles?.trim() && inp.principal_rubles.trim() !== '0'
+        ? minorFromRubles(inp.principal_rubles)
+        : 0;
+      const interest = inp.interest_rubles?.trim() && Number(inp.interest_rubles.replace(',', '.')) !== 0
+        ? minorFromRubles(inp.interest_rubles)
+        : 0;
+      const withdrawal = inp.withdrawal_rubles?.trim() && inp.withdrawal_rubles.trim() !== '0'
+        ? minorFromRubles(inp.withdrawal_rubles)
+        : 0;
+
+      let paymentType: MockDebtPayment['payment_type'];
+      let delta = 0;
+      if (debt.kind === 'deposit') {
+        const filled = [principal > 0, withdrawal > 0, interest > 0].filter(Boolean).length;
+        if (filled !== 1) throw new Error('Укажите одно движение: пополнение, снятие или проценты');
+        if (withdrawal > 0) {
+          if (withdrawal > remaining) {
+            throw new Error(`Снятие больше суммы вклада (${(remaining / 100).toFixed(2)} ₽)`);
+          }
+          paymentType = 'withdrawal';
+        } else if (principal > 0) {
+          paymentType = 'topup';
+        } else {
+          paymentType = 'interest';
+        }
+      } else if (principal === 0 && interest === 0) {
+        throw new Error('Укажите сумму платежа');
+      } else if (principal > remaining) {
+        throw new Error(`Платёж в тело долга больше остатка (${(remaining / 100).toFixed(2)} ₽)`);
+      } else {
+        paymentType = 'payment';
+      }
+
+      // Счёт движения: из ввода или из записи.
+      let accountId: number | null = null;
+      if (inp.account_id != null || debt.account_id != null) {
+        accountId = resolveMockAccount(db, inp.account_id ?? debt.account_id).id;
+      }
+      if (accountId != null) {
+        delta = matchDebtDelta(debt.kind, paymentType, principal, withdrawal);
+      }
+
+      // Проценты по кредиту — расход, полученные проценты по займу — доход.
+      let transactionId: number | null = null;
+      if (interest > 0 && accountId != null && debt.kind !== 'deposit') {
+        const txType = debt.kind === 'bank_credit' ? 'expense' : 'income';
+        const categoryName = debt.kind === 'bank_credit'
+          ? 'Проценты по кредитам'
+          : 'Проценты по вкладам и займам';
+        const categoryId = ensureMockCategory(db, categoryName, txType);
+        const tx: MockTransaction = {
+          id: ++db.nextId,
+          type: txType,
+          category_id: categoryId,
+          account_id: accountId,
+          amount_minor: interest,
+          date: inp.payment_date,
+          note: `Проценты по «${debt.name}»`,
+          created_at: nowIso(),
+          updated_at: nowIso(),
+        };
+        db.transactions.push(tx);
+        transactionId = tx.id;
+      }
+
       db.debtPayments.push({
         id: ++db.nextId,
         debt_id: debt.id,
         payment_date: inp.payment_date,
+        payment_type: paymentType,
         principal_part_minor: principal,
         interest_part_minor: interest,
-        note: inp.note.trim(),
+        withdrawal_part_minor: paymentType === 'withdrawal' ? withdrawal : 0,
+        account_id: accountId,
+        account_delta_minor: delta,
+        transaction_id: transactionId,
+        note: (inp.note ?? '').trim(),
         created_at: nowIso(),
       });
-      // Кредит погашен полностью — закрываем автоматически.
-      if (debt.kind === 'credit' && remaining - principal === 0) {
+
+      // Полное погашение/снятие — запись завершается автоматически.
+      const after = debt.kind === 'deposit'
+        ? Math.max(0, sums.topups + (paymentType === 'topup' ? principal : 0) + interest
+            - sums.withdrawn - (paymentType === 'withdrawal' ? withdrawal : 0))
+        : Math.max(0, debt.principal_minor - sums.paidPrincipal - principal);
+      if (after === 0) {
+        debt.status = 'completed';
+        debt.closed_at = inp.payment_date;
         debt.is_closed = true;
       }
       debt.updated_at = nowIso();
@@ -1352,35 +1617,70 @@ export function createMockHandlers(): Record<string, Handler> {
       return debtDto(db, debt);
     },
 
-    list_debt_payments: ({ debtId }) =>
-      db.debtPayments
+    list_debt_payments: ({ debtId }) => {
+      const debt = db.debts.find((d) => d.id === debtId);
+      if (!debt) throw new Error('Запись не найдена');
+      const rows = db.debtPayments
         .filter((p) => p.debt_id === debtId)
-        .map((p) => ({
-          id: p.id,
-          debt_id: p.debt_id,
-          payment_date: p.payment_date,
-          principal_part_minor: p.principal_part_minor,
-          interest_part_minor: p.interest_part_minor,
-          note: p.note,
-        }))
-        .sort((a, b) => b.payment_date.localeCompare(a.payment_date) || b.id - a.id),
+        .slice()
+        .sort((a, b) => a.payment_date.localeCompare(b.payment_date) || a.id - b.id);
+      // Бегущий остаток: долг уменьшается платежами, вклад меняется движениями.
+      let remaining = debt.kind === 'deposit' ? 0 : debt.principal_minor;
+      const enriched = rows.map((p) => {
+        const dto = { ...p, total_minor: 0, remaining_after_minor: 0 };
+        if (p.payment_type === 'payment') {
+          remaining = Math.max(0, remaining - p.principal_part_minor);
+          dto.total_minor = p.principal_part_minor + p.interest_part_minor;
+        } else if (p.payment_type === 'topup') {
+          remaining += p.principal_part_minor;
+          dto.total_minor = p.principal_part_minor;
+        } else if (p.payment_type === 'withdrawal') {
+          remaining = Math.max(0, remaining - p.withdrawal_part_minor);
+          dto.total_minor = p.withdrawal_part_minor;
+        } else if (p.payment_type === 'interest') {
+          remaining += p.interest_part_minor;
+          dto.total_minor = p.interest_part_minor;
+        } else {
+          dto.total_minor = p.principal_part_minor;
+        }
+        dto.remaining_after_minor = remaining;
+        return dto;
+      });
+      return enriched.reverse();
+    },
 
     delete_debt_payment: ({ paymentId }) => {
       const payment = db.debtPayments.find((p) => p.id === paymentId);
-      const before = db.debtPayments.length;
-      db.debtPayments = db.debtPayments.filter((p) => p.id !== paymentId);
-      if (payment) {
-        // Кредит мог закрыться автоматически — возвращаем в работу.
-        const debt = db.debts.find((d) => d.id === payment.debt_id);
-        if (debt && debt.kind === 'credit' && debt.is_closed) {
-          const paid = db.debtPayments
-            .filter((p) => p.debt_id === debt.id)
-            .reduce((s, p) => s + p.principal_part_minor, 0);
-          if (debt.principal_minor - paid > 0) debt.is_closed = false;
-        }
+      if (!payment) throw new Error('Движение не найдено');
+      const debt = db.debts.find((d) => d.id === payment.debt_id)!;
+      if (payment.payment_type === 'disbursement') {
+        throw new Error('Стартовую запись истории удалить нельзя');
       }
+      if (
+        debt.kind === 'deposit' &&
+        payment.payment_type === 'topup' &&
+        payment.payment_date === debt.start_date &&
+        payment.principal_part_minor === debt.principal_minor
+      ) {
+        throw new Error('Стартовую запись истории удалить нельзя');
+      }
+      db.debtPayments = db.debtPayments.filter((p) => p.id !== paymentId);
+      if (payment.transaction_id != null) {
+        db.transactions = db.transactions.filter((t) => t.id !== payment.transaction_id);
+      }
+      // Запись могла завершиться автоматически этим движением.
+      const sums = debtSums(db, debt);
+      const remaining = debt.kind === 'deposit'
+        ? Math.max(0, sums.topups + sums.paidInterest - sums.withdrawn)
+        : Math.max(0, debt.principal_minor - sums.paidPrincipal);
+      if (debt.status === 'completed' && remaining > 0) {
+        debt.status = 'active';
+        debt.closed_at = null;
+        debt.is_closed = false;
+      }
+      debt.updated_at = nowIso();
       saveDb(db);
-      return db.debtPayments.length < before;
+      return true;
     },
 
     // ---------- Копия бюджета (мок) ----------

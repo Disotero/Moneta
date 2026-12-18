@@ -453,13 +453,33 @@ pub fn delete_debt(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPay
     with_db(&state, |conn| debts::delete(conn, id))
 }
 
+/// Отмечает запись завершённой вручную (с подтверждением на frontend).
+/// Завершённая запись исчезает с главной и попадает в архивный раздел.
 #[tauri::command]
-pub fn set_debt_closed(
+pub fn set_debt_completed(
     state: State<'_, AppState>,
     id: i64,
-    closed: bool,
+    closed_date: Option<String>,
 ) -> Result<debts::Debt, ErrorPayload> {
-    with_db(&state, |conn| debts::set_closed(conn, id, closed))
+    let date = closed_date.unwrap_or_else(today_utc);
+    with_db(&state, |conn| debts::set_completed(conn, id, &date))
+}
+
+/// Архивирует запись вручную — в том числе с остатком долга.
+#[tauri::command]
+pub fn set_debt_archived(
+    state: State<'_, AppState>,
+    id: i64,
+    archived_date: Option<String>,
+) -> Result<debts::Debt, ErrorPayload> {
+    let date = archived_date.unwrap_or_else(today_utc);
+    with_db(&state, |conn| debts::set_archived(conn, id, &date))
+}
+
+/// Возвращает запись из архива или из завершённых (с подтверждением).
+#[tauri::command]
+pub fn reopen_debt(state: State<'_, AppState>, id: i64) -> Result<debts::Debt, ErrorPayload> {
+    with_db(&state, |conn| debts::reopen(conn, id))
 }
 
 #[tauri::command]

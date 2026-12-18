@@ -1,7 +1,7 @@
 {
   "$schema": "gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Права Moneta: диалоги выбора/сохранения файлов для CSV и резервных копий, сообщения и управление окном. Плагин fs не используется (запись ведёт Rust-слой), прав записи для фронтенда нет.",
+  "description": "Права Moneta: диалоги выбора/сохранения файлов для CSV и резервных копий, сообщения и управление окном, проверка обновлений и перезапуск после установки. Плагин fs не используется (запись ведёт Rust-слой), прав записи для фронтенда нет.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -12,6 +12,8 @@
     "dialog:allow-save",
     "dialog:allow-message",
     "dialog:allow-ask",
-    "dialog:allow-confirm"
+    "dialog:allow-confirm",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

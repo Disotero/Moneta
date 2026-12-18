@@ -13,6 +13,16 @@ if not exist "node_modules\.bin\tauri.cmd" (
   call npm ci || (echo Ошибка установки зависимостей. & pause & exit /b 1)
 )
 
+rem Ключ подписи обновлений лежит вне репозитория (см. .tauri в профиле).
+rem Без него сборка не подпишет артефакт обновления и упадёт.
+if exist "%USERPROFILE%\.tauri\moneta-updater.key" (
+  set /p TAURI_SIGNING_PRIVATE_KEY=<"%USERPROFILE%\.tauri\moneta-updater.key"
+  set "TAURI_SIGNING_PRIVATE_KEY_PASSWORD="
+) else (
+  echo ВНИМАНИЕ: не найден ключ подписи обновлений %USERPROFILE%\.tauri\moneta-updater.key
+  echo Сборка установщика возможна, но артефакт обновления подписан не будет.
+)
+
 echo Собираю установщик Moneta. Первый раз это может занять несколько минут...
 call npm run tauri build
 if errorlevel 1 (

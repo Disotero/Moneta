@@ -7,5 +7,6 @@ src-tauri/gen/schemas/
 *.db-wal
 *.db-shm
 *.log
+*.key
 Thumbs.db
 .DS_Store

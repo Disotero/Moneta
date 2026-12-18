@@ -30,8 +30,20 @@
       "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ5RDUyODMwNjUyMzJCMUYKUldRZkt5TmxNQ2pWMlhscGkvSXJ4Z1ovVmF3N2QvemxOSFpXM3FvYWZIL1BEeHJoNm0xZm04SEIK",
+      "endpoints": [
+        "https://github.com/Disotero/Moneta/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "quiet"
+      }
+    }
+  },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": [
       "nsis",
       "msi"

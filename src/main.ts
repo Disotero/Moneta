@@ -11,6 +11,13 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { open, save, ask } from '@tauri-apps/plugin-dialog';
 import { api, configureInvoke, type Transaction, type TransactionInput } from './services/api';
+import {
+  checkForUpdate,
+  installUpdate,
+  onUpdate,
+  startUpdateChecks,
+  updateState,
+} from './services/updater';
 import { currentMonth, money, monthTitle, shiftMonth, todayIso } from './format';
 import {
   bootstrapStore,
@@ -451,6 +458,30 @@ async function updatePinRow(): Promise<void> {
   }
 }
 
+// ---- Обновления: строка «Обновления» в настройках ----
+
+function renderUpdateRow(): void {
+  const u = updateState();
+  const hint = !u.supported
+    ? 'Обновления — в установленной версии'
+    : {
+        idle: 'Moneta проверяет их сама, дважды в сутки',
+        checking: 'Проверяем…',
+        none: 'У вас последняя версия',
+        downloading: u.version
+          ? u.percent > 0
+            ? `Скачиваем ${u.version} — ${u.percent}%`
+            : `Скачиваем ${u.version}…`
+          : 'Скачиваем…',
+        downloaded: `${u.version ?? 'Обновление'} скачана — можно перезапуститься`,
+        error: 'Не удалось проверить — попробуйте ещё раз',
+      }[u.status];
+  $('#updateHint').textContent = hint;
+  ($('#updateCheck') as HTMLButtonElement).disabled =
+    !u.supported || u.status === 'checking' || u.status === 'downloading';
+  ($('#updateInstall') as HTMLButtonElement).hidden = u.status !== 'downloaded';
+}
+
 async function copyBudgetToNextMonth(): Promise<void> {
   try {
     const current = store.month;
@@ -710,6 +741,8 @@ function bindEvents(): void {
   $('#importBankData').addEventListener('click', () => void importBankData());
   $('#backupData').addEventListener('click', () => void backupData());
   $('#restoreData').addEventListener('click', () => void restoreData());
+  $('#updateCheck').addEventListener('click', () => void checkForUpdate({ manual: true }));
+  $('#updateInstall').addEventListener('click', () => void installUpdate());
   $('#manageCategories').addEventListener('click', () => manageCategoriesDialog(() => void refreshAll()));
   $('#quickSearchBtn').addEventListener('click', () => {
     setPage('transactions');
@@ -776,6 +809,9 @@ async function start(): Promise<void> {
   } catch {
     // версия не критична
   }
+  onUpdate(renderUpdateRow);
+  renderUpdateRow();
+  startUpdateChecks();
   bindEvents();
 
   if (!isTauri) {

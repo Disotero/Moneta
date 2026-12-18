@@ -68,17 +68,17 @@ jobs:
       - name: Verify updater artifacts
         shell: pwsh
         run: |
-          $zip = @(Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*.nsis.zip" -File)
-          if ($zip.Count -ne 1) { throw "Expected exactly one NSIS updater artifact (*.nsis.zip), found $($zip.Count)." }
-          $sig = "$($zip[0].FullName).sig"
+          $setup = @(Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" -File)
+          if ($setup.Count -ne 1) { throw "Expected exactly one NSIS installer (*-setup.exe), found $($setup.Count)." }
+          $sig = "$($setup[0].FullName).sig"
           if (-not (Test-Path $sig)) { throw "Updater signature not found: $sig" }
 
       - name: Generate latest.json (updater feed)
         shell: pwsh
         run: |
           $version = (Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
-          $zip = @(Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*.nsis.zip" -File)[0]
-          $signature = (Get-Content "$($zip.FullName).sig" -Raw).Trim()
+          $setup = @(Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" -File)[0]
+          $signature = (Get-Content "$($setup.FullName).sig" -Raw).Trim()
           $tag = "v$version"
           $manifest = [ordered]@{
             version = $version
@@ -87,7 +87,7 @@ jobs:
             platforms = [ordered]@{
               "windows-x86_64" = [ordered]@{
                 signature = $signature
-                url = "https://github.com/Disotero/Moneta/releases/download/$tag/$($zip.Name)"
+                url = "https://github.com/Disotero/Moneta/releases/download/$tag/$($setup.Name)"
               }
             }
           }
@@ -134,9 +134,8 @@ jobs:
           make_latest: true
           fail_on_unmatched_files: true
           files: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/nsis/*.nsis.zip
-            src-tauri/target/release/bundle/nsis/*.nsis.zip.sig
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
             src-tauri/target/release/bundle/msi/*.msi
             SHA256SUMS.txt
             latest.json

@@ -451,7 +451,42 @@ step('архив: карточка, история и связанные опе�
   expect(call<TxRow[]>('list_transactions', {}).length === txBefore - 1, 'удаление записи убирает её операцию процентов');
 });
 
-// ---- 20–22. Контроллер истории (frontend history.ts) поверх мок-команд ----
+// ---- 20. Разбивка платежа по кредиту: тело, проценты, остаток после ----
+interface PaymentRow { payment_type: string; principal_part_minor: number; interest_part_minor: number; withdrawal_part_minor: number; total_minor: number; remaining_after_minor: number; account_delta_minor: number }
+step('разбивка платежа: тело/проценты/остаток после и эффект на счёт', () => {
+  const cash = call<{ id: number }[]>('list_accounts')[0].id;
+  const credit = call<{ id: number }>('create_debt', {
+    input: { kind: 'bank_credit', name: 'Разбивка', principal_rubles: '100000', annual_rate_percent: '12', start_date: '2026-01-15', note: '', icon: '', color: '', account_id: cash },
+  });
+  call('add_debt_payment', { debtId: credit.id, input: { payment_date: '2026-02-15', principal_rubles: '35000', interest_rubles: '10000', note: '' } });
+  const history = call<PaymentRow[]>('list_debt_payments', { debtId: credit.id });
+  const payment = history.find((p) => p.payment_type === 'payment')!;
+  expect(payment.principal_part_minor === 3_500_000, `тело: ${payment.principal_part_minor}`);
+  expect(payment.interest_part_minor === 1_000_000, `проценты: ${payment.interest_part_minor}`);
+  expect(payment.total_minor === 4_500_000, `всего: ${payment.total_minor}`);
+  expect(payment.remaining_after_minor === 6_500_000, `остаток после: ${payment.remaining_after_minor}`);
+  expect(payment.account_delta_minor === -3_500_000, 'тело уменьшает счёт, проценты — отдельной операцией');
+  call('delete_debt', { id: credit.id });
+});
+
+// ---- 21. Вклад: пополнение / проценты / снятие в истории ----
+step('разбивка вклада: пополнение, капитализация, снятие', () => {
+  const cash = call<{ id: number }[]>('list_accounts')[0].id;
+  const dep = call<{ id: number }>('create_debt', {
+    input: { kind: 'deposit', name: 'Разбивка вклада', principal_rubles: '100000', annual_rate_percent: '16', start_date: '2026-02-01', note: '', icon: '', color: '', account_id: cash },
+  });
+  call('add_debt_payment', { debtId: dep.id, input: { payment_date: '2026-03-01', principal_rubles: '50000', note: '' } });
+  call('add_debt_payment', { debtId: dep.id, input: { payment_date: '2026-04-01', interest_rubles: '1333.33', note: '' } });
+  call('add_debt_payment', { debtId: dep.id, input: { payment_date: '2026-05-01', withdrawal_rubles: '5000', note: '' } });
+  const history = call<PaymentRow[]>('list_debt_payments', { debtId: dep.id });
+  expect(history.length === 4, `движений вклада: ${history.length}`);
+  expect(history[0].payment_type === 'withdrawal' && history[0].withdrawal_part_minor === 500_000 && history[0].remaining_after_minor === 14_633_333, 'снятие');
+  expect(history[1].payment_type === 'interest' && history[1].interest_part_minor === 133_333 && history[1].account_delta_minor === 0, 'проценты капитализируются, счёт не двигают');
+  expect(history[2].payment_type === 'topup' && history[2].principal_part_minor === 5_000_000 && history[2].account_delta_minor === -5_000_000, 'пополнение');
+  call('delete_debt', { id: dep.id });
+});
+
+// ---- 22–24. Контроллер истории (frontend history.ts) поверх мок-команд ----
 // Проверяет постраничную загрузку и обновление окна на месте после мутаций.
 void (async () => {
   configureInvoke(async (cmd, args) => {

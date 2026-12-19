@@ -1335,3 +1335,4 @@ html[data-theme='light'] .toast-action { color: #ffffff; text-decoration: underl
 .debt-history-title { margin: 14px 0 6px; font-size: 0.95rem; }
 .debt-history-list { display: flex; flex-direction: column; gap: 4px; max-height: 320px; overflow-y: auto; }
 .debt-history-row { align-items: center; }
+.debt-pay-preview { margin: 2px 0 0; min-height: 16px; }

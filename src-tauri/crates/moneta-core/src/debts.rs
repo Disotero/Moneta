@@ -1531,6 +1531,53 @@ mod tests {
         assert_eq!(dep_history[0].remaining_after_minor, 0);
     }
 
+    /// Разбивка истории вклада: пополнение / проценты / снятие отражают
+    /// фактические записанные суммы и бегущий остаток (без выдуманной формулы).
+    #[test]
+    fn deposit_history_split_matches_recorded_amounts() {
+        let conn = open_in_memory().unwrap();
+        let cash = cash_id(&conn);
+        let mut dep_input = input(KIND_DEPOSIT, "Вклад разбивка", "100000", "16");
+        dep_input.account_id = Some(cash);
+        let deposit = create(&conn, &dep_input).unwrap();
+
+        let mut topup = pay("50000", "0");
+        topup.payment_date = "2026-03-01".into();
+        add_payment(&conn, deposit.id, &topup).unwrap();
+        let mut interest = pay("", "1333.33");
+        interest.payment_date = "2026-04-01".into();
+        add_payment(&conn, deposit.id, &interest).unwrap();
+        let mut withdrawal = pay("", "");
+        withdrawal.withdrawal_rubles = "5000".into();
+        withdrawal.payment_date = "2026-05-01".into();
+        add_payment(&conn, deposit.id, &withdrawal).unwrap();
+
+        let history = list_payments(&conn, deposit.id).unwrap();
+        assert_eq!(history.len(), 4);
+        // Свежие первыми: снятие, проценты, пополнение, открытие.
+        let w = &history[0];
+        assert_eq!(w.payment_type, "withdrawal");
+        assert_eq!(w.withdrawal_part_minor, 500_000);
+        assert_eq!(w.total_minor, 500_000);
+        assert_eq!(w.remaining_after_minor, 14_633_333);
+        assert_eq!(w.account_delta_minor, 500_000);
+        let i = &history[1];
+        assert_eq!(i.payment_type, "interest");
+        assert_eq!(i.interest_part_minor, 133_333);
+        assert_eq!(i.total_minor, 133_333);
+        assert_eq!(i.remaining_after_minor, 15_133_333);
+        assert_eq!(i.account_delta_minor, 0, "проценты не двигают счёт");
+        let t = &history[2];
+        assert_eq!(t.payment_type, "topup");
+        assert_eq!(t.principal_part_minor, 5_000_000);
+        assert_eq!(t.total_minor, 5_000_000);
+        assert_eq!(t.remaining_after_minor, 15_000_000);
+        assert_eq!(t.account_delta_minor, -5_000_000);
+        let opening = &history[3];
+        assert_eq!(opening.payment_type, "topup");
+        assert_eq!(opening.remaining_after_minor, 10_000_000);
+    }
+
     #[test]
     fn payment_without_account_stays_ledger_only() {
         let conn = open_in_memory().unwrap();

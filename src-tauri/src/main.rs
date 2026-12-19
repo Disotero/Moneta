@@ -138,6 +138,8 @@ fn main() {
             commands::list_transfers,
             commands::delete_transfer,
             commands::list_transactions,
+            commands::list_transactions_page,
+            commands::transactions_filter_totals,
             commands::create_transaction,
             commands::update_transaction,
             commands::delete_transaction,

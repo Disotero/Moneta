@@ -52,6 +52,35 @@ pub fn list_transactions(
     })
 }
 
+/// Постраничная история операций: фильтры применяются до пагинации,
+/// сортировка стабильна (дата ↓, id ↓), итоги — по всему отфильтрованному
+/// набору, а не по загруженной странице. limit по умолчанию 50, максимум 200.
+#[tauri::command]
+pub fn list_transactions_page(
+    state: State<'_, AppState>,
+    filter: Option<TransactionFilter>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<moneta_core::transactions::TransactionPage, ErrorPayload> {
+    let filter = filter.unwrap_or_default();
+    with_db(&state, |conn| {
+        moneta_core::transactions::list_page(conn, &filter, limit, offset)
+    })
+}
+
+/// Итоги (количество, доходы, расходы) по всему отфильтрованному набору
+/// операций — для строки «Найдено» без загрузки строк.
+#[tauri::command]
+pub fn transactions_filter_totals(
+    state: State<'_, AppState>,
+    filter: Option<TransactionFilter>,
+) -> Result<moneta_core::transactions::FilterTotals, ErrorPayload> {
+    let filter = filter.unwrap_or_default();
+    with_db(&state, |conn| {
+        moneta_core::transactions::filter_totals(conn, &filter)
+    })
+}
+
 #[tauri::command]
 pub fn create_transaction(
     state: State<'_, AppState>,
@@ -425,9 +454,7 @@ pub fn withdraw_goal(
 // ---------- Долги, кредиты и вклады (П-4) ----------
 
 #[tauri::command]
-pub fn list_debts(
-    state: State<'_, AppState>,
-) -> Result<Vec<debts::Debt>, ErrorPayload> {
+pub fn list_debts(state: State<'_, AppState>) -> Result<Vec<debts::Debt>, ErrorPayload> {
     with_db(&state, debts::list)
 }
 

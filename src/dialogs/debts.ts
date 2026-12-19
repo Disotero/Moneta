@@ -13,7 +13,7 @@ import { confirmDialog } from './confirm';
 import { api, type Debt, type DebtKind, type DebtPayment } from '../services/api';
 import { store } from '../store';
 import { $$, escapeHtml, renderIcons, toast } from '../ui';
-import { formatDateFull, money, todayIso } from '../format';
+import { formatDateFull, money, parseMinor, todayIso } from '../format';
 
 const KIND_LABELS: Record<DebtKind, string> = {
   bank_credit: 'Банковский кредит',
@@ -469,8 +469,8 @@ export async function debtPaymentDialog(debt: Debt): Promise<boolean> {
            : ''}
          <div class="form-two">
            <label><span class="field-label" id="payAmountLabel">${isDeposit ? 'Сумма, ₽' : debt.kind === 'bank_credit' ? 'В тело долга, ₽' : debt.kind === 'personal_debt' ? 'Возвращаю, ₽' : 'Вернули, ₽'}</span><div class="amount-input-wrap"><input id="payPrincipal" type="number" min="0.01" step="0.01" placeholder="0"><span>₽</span></div></label>
-           ${!isDeposit && debt.kind !== 'personal_debt'
-             ? `<label><span class="field-label">${debt.kind === 'bank_credit' ? 'Проценты (расход), ₽' : 'Проценты полученные, ₽'}</span><input id="payInterest" type="number" min="0" step="0.01" placeholder="0"></label>`
+           ${!isDeposit
+             ? `<label><span class="field-label">${debt.kind === 'receivable' ? 'Проценты полученные, ₽' : 'Проценты (расход), ₽'}</span><input id="payInterest" type="number" min="0" step="0.01" placeholder="0"></label>`
              : ''}
          </div>
          <div class="form-two">
@@ -484,11 +484,58 @@ export async function debtPaymentDialog(debt: Debt): Promise<boolean> {
          </div>
          <label class="field-label" for="payNote">Комментарий</label>
          <input id="payNote" class="dialog-input" type="text" maxlength="500" placeholder="Необязательно">
+         <p class="dialog-text small debt-pay-preview" id="payPreview"></p>
          <button class="primary-button wide submit-button" type="submit">${isDeposit ? 'Записать движение' : 'Внести платёж'}</button>
        </form>`,
     );
     const el = document.body.lastElementChild as HTMLElement;
     let op: 'topup' | 'withdrawal' | 'interest' = 'topup';
+
+    // Живая разбивка платежа: тело / проценты / остаток после — из введённых
+    // сумм в целых копейках. Формула не выдумывается: показываются фактически
+    // введённые части и их эффект на остаток (модель — ручные платежи).
+    const updatePreview = () => {
+      const preview = el.querySelector('#payPreview') as HTMLElement | null;
+      if (!preview) return;
+      const principalRaw = (el.querySelector('#payPrincipal') as HTMLInputElement).value;
+      const interestRaw = (el.querySelector('#payInterest') as HTMLInputElement | null)?.value ?? '';
+      const principal = parseMinor(principalRaw) ?? 0;
+      const interest = parseMinor(interestRaw) ?? 0;
+      const remaining = debt.remaining_minor;
+      if (isDeposit) {
+        if (principal <= 0) {
+          preview.textContent = op === 'topup' ? 'Введите сумму пополнения.' : op === 'withdrawal' ? 'Введите сумму снятия.' : 'Введите сумму начисленных процентов.';
+        } else if (op === 'topup') {
+          preview.innerHTML = `Пополнение <b>${money(principal / 100)}</b> · сумма вклада станет <b>${money((remaining + principal) / 100)}</b>`;
+        } else if (op === 'withdrawal') {
+          preview.innerHTML = principal > remaining
+            ? `Снятие <b>${money(principal / 100)}</b> больше суммы вклада (${money(remaining / 100)}).`
+            : `Снятие <b>${money(principal / 100)}</b> · останется <b>${money((remaining - principal) / 100)}</b>`;
+        } else {
+          preview.innerHTML = `Проценты <b>${money(principal / 100)}</b> капитализируются · сумма вклада станет <b>${money((remaining + principal) / 100)}</b> (счёт не меняется)`;
+        }
+        return;
+      }
+      if (principal === 0 && interest === 0) {
+        preview.textContent = 'Введите суммы, чтобы увидеть разбивку платежа.';
+        return;
+      }
+      const total = principal + interest;
+      const after = Math.max(0, remaining - principal);
+      const principalLabel = debt.kind === 'receivable' ? 'Вернули тело' : debt.kind === 'personal_debt' ? 'Возврат тела' : 'В тело долга';
+      const interestLabel = debt.kind === 'receivable' ? 'проценты (доход)' : 'проценты (расход)';
+      const parts = [
+        `${principalLabel}: <b>${money(principal / 100)}</b>`,
+        `${interestLabel}: <b>${money(interest / 100)}</b>`,
+        `всего: <b>${money(total / 100)}</b>`,
+        `остаток после: <b>${money(after / 100)}</b>`,
+      ];
+      const warn = principal > remaining ? ` <span class="negative">Тело больше остатка (${money(remaining / 100)}) — платёж не пройдёт.</span>` : '';
+      preview.innerHTML = parts.join(' · ') + warn;
+    };
+    el.querySelector('#payPrincipal')?.addEventListener('input', updatePreview);
+    el.querySelector('#payInterest')?.addEventListener('input', updatePreview);
+    updatePreview();
 
     // Подсказка процентов по вкладу: от последнего движения до сегодня.
     if (isDeposit) {
@@ -527,6 +574,7 @@ export async function debtPaymentDialog(debt: Debt): Promise<boolean> {
       $$('#depositAction button', el).forEach((b) => b.classList.toggle('selected', b === btn));
       const label = el.querySelector('#payAmountLabel') as HTMLElement;
       label.textContent = op === 'topup' ? 'Пополнение, ₽' : op === 'withdrawal' ? 'Снятие, ₽' : 'Начисленные проценты, ₽';
+      updatePreview();
     });
 
     el.querySelector('#debtPayForm')?.addEventListener('submit', async (e) => {
@@ -589,6 +637,24 @@ function paymentTypeLabel(p: DebtPayment, kind: DebtKind): string {
   }
 }
 
+/** Разбивка движения на части (тело/проценты/пополнение/снятие) — копейки. */
+function paymentSplit(p: DebtPayment, kind: DebtKind): string {
+  switch (p.payment_type) {
+    case 'payment':
+      return `тело ${money(p.principal_part_minor / 100)} · проценты ${money(p.interest_part_minor / 100)}`;
+    case 'topup':
+      return `пополнение ${money(p.principal_part_minor / 100)}`;
+    case 'withdrawal':
+      return `снятие ${money(p.withdrawal_part_minor / 100)}`;
+    case 'interest':
+      return `начислено ${money(p.interest_part_minor / 100)} (капитализация)`;
+    case 'disbursement':
+      return kind === 'receivable' ? `выдано ${money(p.principal_part_minor / 100)}` : `получено ${money(p.principal_part_minor / 100)}`;
+    default:
+      return '';
+  }
+}
+
 /** Карточка: параметры, итоги и полная история движений (и для архива). */
 export async function debtDetailsDialog(debt: Debt, onChanged: () => void): Promise<void> {
   let payments: DebtPayment[] = [];
@@ -620,11 +686,12 @@ export async function debtDetailsDialog(debt: Debt, onChanged: () => void): Prom
              const delta = p.account_delta_minor !== 0
                ? ` · счёт ${p.account_delta_minor > 0 ? '+' : '−'}${money(Math.abs(p.account_delta_minor) / 100)}`
                : '';
+             const split = paymentSplit(p, debt.kind);
              const del = p.payment_type === 'disbursement' || (isDeposit && p.payment_type === 'topup' && p.payment_date === debt.start_date && p.principal_part_minor === debt.principal_minor)
                ? ''
                : `<button class="icon-button" data-del-payment="${p.id}" title="Удалить движение"><i data-lucide="trash-2"></i></button>`;
              return `<article class="transaction-row debt-history-row" data-payment="${p.id}">
-               <span class="transaction-info"><b>${paymentTypeLabel(p, debt.kind)}</b><small>${formatDateFull(p.payment_date)}${p.note ? ` · ${escapeHtml(p.note)}` : ''}${delta} · остаток ${money(p.remaining_after_minor / 100)}</small></span>
+               <span class="transaction-info"><b>${paymentTypeLabel(p, debt.kind)}</b><small>${formatDateFull(p.payment_date)}${p.note ? ` · ${escapeHtml(p.note)}` : ''}${split ? ` · ${split}` : ''}${delta} · остаток ${money(p.remaining_after_minor / 100)}</small></span>
                <strong class="transaction-amount ${p.account_delta_minor >= 0 ? 'positive' : 'negative'}">${money(p.total_minor / 100)}</strong>
                ${del}
              </article>`;

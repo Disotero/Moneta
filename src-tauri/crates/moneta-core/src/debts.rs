@@ -806,6 +806,13 @@ pub fn add_payment(
         ));
     }
     let (payment_type, principal, interest, withdrawal) = resolve_payment(&debt, input)?;
+    // Движение раньше даты открытия ломает бегущий остаток истории записи
+    // (остаток уходит в минус и клампится в ноль) — запрещаем сразу.
+    if input.payment_date < debt.start_date {
+        return Err(MonetaError::msg(
+            "Дата движения не может быть раньше даты открытия записи",
+        ));
+    }
     // Счёт движения: из ввода или из записи; движение без счёта —
     // только в истории записи (старое поведение для отвязанных записей).
     let account_id = match input.account_id.or(debt.account_id) {
@@ -823,13 +830,15 @@ pub fn add_payment(
 
     let mut tx_id: Option<i64> = None;
     in_tx(conn, || {
-        // Проценты по кредиту — расход; полученные проценты по займу — доход.
+        // Проценты по кредиту и долгу «я должен» — расход; полученные
+        // проценты по займу — доход (без двойного учёта: их в delta нет).
         if interest > 0 && account_id.is_some() && debt.kind != KIND_DEPOSIT {
-            let (tx_type, category) = if debt.kind == KIND_BANK_CREDIT {
-                ("expense", CATEGORY_INTEREST_EXPENSE)
-            } else {
-                ("income", CATEGORY_INTEREST_INCOME)
-            };
+            let (tx_type, category) =
+                if debt.kind == KIND_BANK_CREDIT || debt.kind == KIND_PERSONAL_DEBT {
+                    ("expense", CATEGORY_INTEREST_EXPENSE)
+                } else {
+                    ("income", CATEGORY_INTEREST_INCOME)
+                };
             let category_id = interest_category(conn, category, tx_type)?;
             let created = crate::transactions::create(
                 conn,
@@ -1145,6 +1154,57 @@ mod tests {
     }
 
     #[test]
+    fn personal_debt_interest_is_expense_not_income() {
+        let conn = open_in_memory().unwrap();
+        let cash = cash_id(&conn);
+
+        // «Я должен»: долг с процентами — я плачу сверх тела, это расход.
+        let mut owed = input(KIND_PERSONAL_DEBT, "Долг Ивану", "20000", "20");
+        owed.person = "Иван".into();
+        owed.account_id = Some(cash);
+        let debt = create(&conn, &owed).unwrap();
+        assert_eq!(balance(&conn, cash), 2_000_000);
+
+        // Возврат 10 000 тела + 1 000 процентов: со счёта должно уйти 11 000,
+        // проценты — операция расхода, а не дохода.
+        let updated = add_payment(&conn, debt.id, &pay("10000", "1000")).unwrap();
+        assert_eq!(updated.paid_interest_minor, 100_000);
+        assert_eq!(balance(&conn, cash), 2_000_000 - 1_100_000);
+        let totals = crate::analytics::totals(&conn, "1900-01-01", "9999-12-31").unwrap();
+        assert_eq!(
+            totals.expense_minor, 100_000,
+            "проценты по личному долгу — расход"
+        );
+        assert_eq!(
+            totals.income_minor, 0,
+            "проценты по личному долгу — не доход"
+        );
+    }
+
+    #[test]
+    fn payment_before_start_date_is_rejected() {
+        let conn = open_in_memory().unwrap();
+        let cash = cash_id(&conn);
+        let mut owed = input(KIND_PERSONAL_DEBT, "Долг Сергею", "20000", "0");
+        owed.person = "Сергей".into();
+        owed.account_id = Some(cash);
+        let debt = create(&conn, &owed).unwrap();
+        // create() ставит start_date из input: "2026-01-15".
+
+        // Движение «задним числом» раньше открытия записи ломает бегущий
+        // остаток — должно быть отклонено.
+        let mut backdated = pay("1000", "0");
+        backdated.payment_date = "2026-01-01".into();
+        let err = add_payment(&conn, debt.id, &backdated).unwrap_err();
+        assert!(err.to_string().contains("раньше даты открытия"));
+
+        // Ровно дата открытия допустима (стартовое движение и так ей равно).
+        let mut on_start = pay("1000", "0");
+        on_start.payment_date = "2026-01-15".into();
+        assert!(add_payment(&conn, debt.id, &on_start).is_ok());
+    }
+
+    #[test]
     fn personal_debt_and_receivable_flow() {
         let conn = open_in_memory().unwrap();
         let cash = cash_id(&conn);
@@ -1401,6 +1461,121 @@ mod tests {
         assert_eq!(completed.remaining_minor, 2_000_000);
         let back = reopen(&conn, debt.id).unwrap();
         assert_eq!(back.status, "active");
+    }
+
+    /// Закрытые и архивные записи уходят с главной (status != active),
+    /// но карточка, история платежей и физически связанные операции
+    /// процентов остаются нетронутыми.
+    #[test]
+    fn closed_and_archived_keep_card_payments_and_linked_transactions() {
+        let conn = open_in_memory().unwrap();
+        let cash = cash_id(&conn);
+        let mut credit_input = input(KIND_BANK_CREDIT, "Кредит с процентами", "100000", "10");
+        credit_input.account_id = Some(cash);
+        let credit = create(&conn, &credit_input).unwrap();
+        add_payment(&conn, credit.id, &pay("60000", "500")).unwrap();
+
+        let tx_count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(tx_count(&conn), 1, "проценты создали операцию расхода");
+
+        // Полное погашение: запись автоматически завершена.
+        let closed = add_payment(&conn, credit.id, &pay("40000", "0")).unwrap();
+        assert_eq!(closed.status, "completed");
+        assert_eq!(tx_count(&conn), 1, "автозавершение не удаляет операции");
+
+        // История доступна и после завершения: разбивка и остатки целы.
+        let history = list_payments(&conn, credit.id).unwrap();
+        assert_eq!(history.len(), 3);
+        let interest_payment = history.iter().find(|p| p.interest_part_minor > 0).unwrap();
+        assert_eq!(interest_payment.principal_part_minor, 6_000_000);
+        assert_eq!(interest_payment.interest_part_minor, 50_000);
+        assert_eq!(interest_payment.total_minor, 6_050_000);
+        assert_eq!(interest_payment.remaining_after_minor, 4_000_000);
+        assert_eq!(interest_payment.account_delta_minor, -6_000_000);
+        assert_eq!(
+            history[0].remaining_after_minor, 0,
+            "последний платёж закрыл долг"
+        );
+
+        // Ручная архивация: карточка и история остаются, операции целы.
+        let archived = set_archived(&conn, credit.id, "2026-04-01").unwrap();
+        assert_eq!(archived.status, "archived");
+        assert_eq!(list_payments(&conn, credit.id).unwrap().len(), 3);
+        assert_eq!(
+            tx_count(&conn),
+            1,
+            "архивация не удаляет связанные операции"
+        );
+
+        // В списке запись не активна — главная показывает только active.
+        let all = list(&conn).unwrap();
+        let listed = all.iter().find(|d| d.id == credit.id).unwrap();
+        assert_ne!(listed.status, "active");
+        assert!(listed.is_closed);
+
+        // Вклад: полное снятие завершает запись, история остаётся доступной.
+        let mut dep_input = input(KIND_DEPOSIT, "Вклад до закрытия", "50000", "0");
+        dep_input.account_id = Some(cash);
+        let deposit = create(&conn, &dep_input).unwrap();
+        let mut withdraw_all = pay("", "");
+        withdraw_all.withdrawal_rubles = "50000".into();
+        withdraw_all.payment_date = "2026-03-01".into();
+        let closed_deposit = add_payment(&conn, deposit.id, &withdraw_all).unwrap();
+        assert_eq!(closed_deposit.status, "completed");
+        let dep_history = list_payments(&conn, deposit.id).unwrap();
+        assert_eq!(dep_history.len(), 2);
+        assert_eq!(dep_history[0].payment_type, "withdrawal");
+        assert_eq!(dep_history[0].remaining_after_minor, 0);
+    }
+
+    /// Разбивка истории вклада: пополнение / проценты / снятие отражают
+    /// фактические записанные суммы и бегущий остаток (без выдуманной формулы).
+    #[test]
+    fn deposit_history_split_matches_recorded_amounts() {
+        let conn = open_in_memory().unwrap();
+        let cash = cash_id(&conn);
+        let mut dep_input = input(KIND_DEPOSIT, "Вклад разбивка", "100000", "16");
+        dep_input.account_id = Some(cash);
+        let deposit = create(&conn, &dep_input).unwrap();
+
+        let mut topup = pay("50000", "0");
+        topup.payment_date = "2026-03-01".into();
+        add_payment(&conn, deposit.id, &topup).unwrap();
+        let mut interest = pay("", "1333.33");
+        interest.payment_date = "2026-04-01".into();
+        add_payment(&conn, deposit.id, &interest).unwrap();
+        let mut withdrawal = pay("", "");
+        withdrawal.withdrawal_rubles = "5000".into();
+        withdrawal.payment_date = "2026-05-01".into();
+        add_payment(&conn, deposit.id, &withdrawal).unwrap();
+
+        let history = list_payments(&conn, deposit.id).unwrap();
+        assert_eq!(history.len(), 4);
+        // Свежие первыми: снятие, проценты, пополнение, открытие.
+        let w = &history[0];
+        assert_eq!(w.payment_type, "withdrawal");
+        assert_eq!(w.withdrawal_part_minor, 500_000);
+        assert_eq!(w.total_minor, 500_000);
+        assert_eq!(w.remaining_after_minor, 14_633_333);
+        assert_eq!(w.account_delta_minor, 500_000);
+        let i = &history[1];
+        assert_eq!(i.payment_type, "interest");
+        assert_eq!(i.interest_part_minor, 133_333);
+        assert_eq!(i.total_minor, 133_333);
+        assert_eq!(i.remaining_after_minor, 15_133_333);
+        assert_eq!(i.account_delta_minor, 0, "проценты не двигают счёт");
+        let t = &history[2];
+        assert_eq!(t.payment_type, "topup");
+        assert_eq!(t.principal_part_minor, 5_000_000);
+        assert_eq!(t.total_minor, 5_000_000);
+        assert_eq!(t.remaining_after_minor, 15_000_000);
+        assert_eq!(t.account_delta_minor, -5_000_000);
+        let opening = &history[3];
+        assert_eq!(opening.payment_type, "topup");
+        assert_eq!(opening.remaining_after_minor, 10_000_000);
     }
 
     #[test]

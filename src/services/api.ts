@@ -46,6 +46,22 @@ export interface TransactionFilter {
   account_id?: number;
 }
 
+/** Итоги по всему отфильтрованному набору операций (не по странице). */
+export interface FilterTotals {
+  total: number;
+  income_minor: number;
+  expense_minor: number;
+}
+
+/** Страница операций: стабильный порядок (дата ↓, id ↓), итоги по фильтру. */
+export interface TransactionPage extends FilterTotals {
+  items: Transaction[];
+  /** Фактический размер страницы (1..200). */
+  limit: number;
+  /** Фактическое смещение (≥ 0). */
+  offset: number;
+}
+
 // ---- Счета и переводы ----
 
 export interface Account {
@@ -440,6 +456,14 @@ export const api = {
   // Операции
   listTransactions(filter: TransactionFilter = {}): Promise<Transaction[]> {
     return call('list_transactions', { filter });
+  },
+  /** Постраничная история: фильтры до пагинации, итоги по всему набору. */
+  listTransactionsPage(filter: TransactionFilter = {}, limit?: number, offset?: number): Promise<TransactionPage> {
+    return call('list_transactions_page', { filter, limit: limit ?? null, offset: offset ?? null });
+  },
+  /** Итоги фильтра (количество, доходы, расходы) без загрузки строк. */
+  transactionsFilterTotals(filter: TransactionFilter = {}): Promise<FilterTotals> {
+    return call('transactions_filter_totals', { filter });
   },
   createTransaction(input: TransactionInput): Promise<Transaction> {
     return call('create_transaction', { input });

@@ -17,6 +17,27 @@ export function percent(value: number, digits = 1): string {
   return `${value.toFixed(digits).replace('.', ',')}%`;
 }
 
+/**
+ * Разбирает сумму в рублях (строкой) в целые копейки — без float-арифметики.
+ * Зеркало validation::parse_amount: разрешены ',' и '.', пробелы-разделители,
+ * не более 2 знаков после запятой, максимум 100 000 000 ₽.
+ * Пустая строка → 0; некорректный ввод → null (для живого предпросмотра).
+ */
+export function parseMinor(text: string): number | null {
+  const normalized = text.trim().replace(/[\s\u00a0]/g, '').replace(',', '.');
+  if (!normalized) return 0;
+  const m = /^(\d*)(?:\.(\d{0,2}))?$/.exec(normalized);
+  if (!m) return null;
+  const whole = m[1] ?? '';
+  const fracRaw = m[2] ?? '';
+  if (!whole && !fracRaw) return null; // одна точка
+  if (whole.length > 12) return null; // защита от потери точности Number
+  const frac = fracRaw.padEnd(2, '0');
+  const minor = Number(whole || '0') * 100 + Number(frac || '0');
+  if (!Number.isFinite(minor) || minor < 0 || minor > 10_000_000_000) return null;
+  return minor;
+}
+
 /** «+48 750 ₽» / «−26 250 ₽». */
 export function signedMoney(amount: number): string {
   const sign = amount >= 0 ? '+' : '−';

@@ -10,6 +10,7 @@ import type { Account, CategoryShare, Goal, PeriodTotals, Transaction, Transfer,
 import { api } from './services/api';
 import { analyticsRange, currentMonth, formatDate, monthBounds, money, percent, previousAnalyticsRange, shiftMonth, shortBucketLabel, signedMoney, todayIso } from './format';
 import { budgetFor, categoryBudgetsFor, sharesFor, store, totalsFor, trendFor, visibleCategories } from './store';
+import { applyFilter, history, historyHasMore, type HistoryFilter, type HistoryPeriod } from './history';
 import { $, $$, emptyState, escapeHtml, renderIcons } from './ui';
 import { animateProgress, countUp, staggerIn } from './motion';
 import { dayBudgetInsight, forecastInsight, insightMarkup, runwayInsight, upcomingThisMonth } from './insights';
@@ -606,50 +607,55 @@ function recentFeed(limit: number): FeedRow[] {
   return rows.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id).slice(0, limit);
 }
 
-/** Список операций с группировкой по датам, фильтрами и переводами. */
-export function renderTransactions(): void {
-  const search = $('#transactionSearch') as HTMLInputElement;
-  const categoryFilter = $('#categoryFilter') as HTMLSelectElement;
-  const accountFilter = ($('#accountFilter') as HTMLSelectElement | null) ?? null;
-  const q = search.value.trim().toLowerCase();
-  const cat = categoryFilter.value;
-  const account = accountFilter?.value ?? 'all';
+/** Читает фильтры истории из элементов управления. */
+function readHistoryFilter(): HistoryFilter {
+  const search = ($('#transactionSearch') as HTMLInputElement).value;
+  const cat = ($('#categoryFilter') as HTMLSelectElement).value;
+  const account = ($('#accountFilter') as HTMLSelectElement | null)?.value ?? 'all';
+  const period = (($('#periodFilter') as HTMLSelectElement | null)?.value ?? 'all') as HistoryPeriod;
   const activeType = $$('#transactionFilters button').find((b) => b.classList.contains('selected'))?.getAttribute('data-filter') ?? 'all';
+  return {
+    type: activeType as HistoryFilter['type'],
+    categoryId: cat === 'all' ? null : Number(cat),
+    accountId: account === 'all' ? null : Number(account),
+    search,
+    period,
+  };
+}
 
-  const txs = store.transactions.filter((t) => {
-    if (activeType !== 'all' && t.type !== activeType) return false;
-    if (cat !== 'all' && String(t.category_id) !== cat) return false;
-    if (account !== 'all' && t.account_id !== Number(account)) return false;
-    if (q && !`${t.category_name} ${t.note} ${t.account_name}`.toLowerCase().includes(q)) return false;
-    return true;
-  });
+/**
+ * Список операций с группировкой по датам, фильтрами и переводами.
+ * Операции загружаются постранично (history.ts); при смене фильтра
+ * загружается первая страница, иначе окно просто перерисовывается.
+ */
+export async function renderTransactions(): Promise<void> {
+  await applyFilter(readHistoryFilter());
+  paintTransactions();
+}
+
+/** Перерисовка ленты из загруженного окна истории (без запросов). */
+export function paintTransactions(): void {
+  const f = history.filter;
+  const q = f.search.trim().toLowerCase();
+  // Переводы — полный список (их мало, в аналитике не участвуют).
   const transfers = store.transfers.filter((x) => {
-    if (activeType !== 'all' && activeType !== 'transfer') return false;
-    if (account !== 'all' && x.from_account_id !== Number(account) && x.to_account_id !== Number(account)) return false;
+    if (f.type !== 'all' && f.type !== 'transfer') return false;
+    if (f.accountId != null && x.from_account_id !== f.accountId && x.to_account_id !== f.accountId) return false;
     if (q && !`${x.from_account_name} ${x.to_account_name} ${x.note}`.toLowerCase().includes(q)) return false;
     return true;
   });
 
-  // Итог по текущим фильтрам (переводы не считаются доходом/расходом).
+  // Итог по текущим фильтрам: доходы/расходы — серверный агрегат по ВСЕМУ
+  // фильтру (не по загруженной странице), переводы не считаются доходом/расходом.
   const totalsRow = $('#filterTotals');
-  const filtersActive = activeType !== 'all' || cat !== 'all' || q !== '' || account !== 'all';
-  if (filtersActive && (txs.length || transfers.length)) {
-    const income = txs.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount_minor, 0) / 100;
-    const expense = txs.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount_minor, 0) / 100;
-    const transferSum = transfers.reduce((s, x) => s + x.amount_minor, 0) / 100;
-    totalsRow.innerHTML = `Найдено: <b>${txs.length + transfers.length}</b> · Доходы <b class="positive">${money(income)}</b> · Расходы <b class="negative">${money(expense)}</b>${transfers.length ? ` · Переводы <b>${money(transferSum)}</b>` : ''}`;
+  const filtersActive = f.type !== 'all' || f.categoryId != null || f.accountId != null || q !== '' || f.period !== 'all';
+  const foundCount = history.total + transfers.length;
+  if (filtersActive && foundCount > 0 && !history.loading && !history.error) {
+    const transferSum = transfers.reduce((s, x) => s + x.amount_minor, 0);
+    totalsRow.innerHTML = `Найдено: <b>${foundCount}</b> · Доходы <b class="positive">${money(history.incomeMinor / 100)}</b> · Расходы <b class="negative">${money(history.expenseMinor / 100)}</b>${transfers.length ? ` · Переводы <b>${money(transferSum / 100)}</b>` : ''}`;
     totalsRow.classList.remove('hidden');
   } else {
     totalsRow.classList.add('hidden');
-  }
-
-  const groups = new Map<string, FeedRow[]>();
-  for (const row of recentFeed(Infinity)) {
-    if (row.kind === 'tx' && !txs.includes(row.tx)) continue;
-    if (row.kind === 'transfer' && !transfers.includes(row.transfer)) continue;
-    const arr = groups.get(row.date) ?? [];
-    arr.push(row);
-    groups.set(row.date, arr);
   }
 
   const today = todayIso();
@@ -657,14 +663,37 @@ export function renderTransactions(): void {
   // Перерисовка не должна сбрасывать прокрутку.
   const scrollParent = list.closest('.page');
   const scrollTop = scrollParent?.scrollTop ?? 0;
-  list.innerHTML = groups.size
-    ? Array.from(groups.entries())
-        .map(
-          ([date, items]) =>
-            `<div class="date-group">${date === today ? 'Сегодня' : formatDate(date)}</div>${items.map((row) => (row.kind === 'tx' ? transactionMarkup(row.tx) : transferMarkup(row.transfer))).join('')}`,
-        )
-        .join('')
-    : emptyState('receipt', 'Операций не найдено');
+
+  if (history.loading) {
+    list.innerHTML = '<div class="skeleton-list"><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div><div class="skeleton skeleton-row"></div></div>';
+  } else if (history.error) {
+    list.innerHTML = `<div class="empty-state"><i data-lucide="triangle-alert"></i>${escapeHtml(history.error)}<div><button class="text-button" data-history-retry>Повторить</button></div></div>`;
+  } else {
+    const rows: FeedRow[] = [
+      ...history.items.map((tx) => ({ kind: 'tx' as const, tx, date: tx.date, id: tx.id })),
+      ...transfers.map((transfer) => ({ kind: 'transfer' as const, transfer, date: transfer.date, id: transfer.id })),
+    ].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+    const groups = new Map<string, FeedRow[]>();
+    for (const row of rows) {
+      const arr = groups.get(row.date) ?? [];
+      arr.push(row);
+      groups.set(row.date, arr);
+    }
+    const body = groups.size
+      ? Array.from(groups.entries())
+          .map(
+            ([date, items]) =>
+              `<div class="date-group">${date === today ? 'Сегодня' : formatDate(date)}</div>${items.map((row) => (row.kind === 'tx' ? transactionMarkup(row.tx) : transferMarkup(row.transfer))).join('')}`,
+          )
+          .join('')
+      : emptyState('receipt', 'Операций не найдено');
+    const remaining = history.total - history.items.length;
+    const more = historyHasMore()
+      ? `<div class="history-count">Показано ${history.items.length} из ${history.total}</div>
+         <button class="secondary-button wide history-more" data-history-more ${history.loadingMore ? 'disabled' : ''}>${history.loadingMore ? 'Загрузка…' : `Показать ещё (${remaining})`}</button>`
+      : '';
+    list.innerHTML = body + more;
+  }
   if (scrollParent) scrollParent.scrollTop = scrollTop;
   renderIcons();
 }

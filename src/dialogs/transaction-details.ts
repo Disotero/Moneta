@@ -12,6 +12,8 @@ export function transactionDetails(
   t: Transaction,
   onEdit: (t: Transaction) => void,
   onDeleted: () => void | Promise<void>,
+  /** Восстановление (undo): созданная операция возвращается в окно истории на месте. */
+  onRestored?: (restored: Transaction) => void | Promise<void>,
 ): void {
   const handle = openPanelModal(
     'Детали операции',
@@ -43,7 +45,7 @@ export function transactionDetails(
         label: 'Отменить',
         onClick: async () => {
           try {
-            await api.createTransaction({
+            const restored = await api.createTransaction({
               type: t.type,
               category_id: t.category_id,
               amount_rubles: String(t.amount_rubles),
@@ -51,7 +53,8 @@ export function transactionDetails(
               note: t.note,
               account_id: t.account_id,
             });
-            await onDeleted();
+            if (onRestored) await onRestored(restored);
+            else await onDeleted();
           } catch {
             toastWithAction('Не удалось восстановить операцию', { label: 'Ок', onClick: () => undefined });
           }

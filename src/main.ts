@@ -29,6 +29,7 @@ import {
   visibleCategories,
 } from './store';
 import {
+  paintTransactions,
   renderAccountFilterOptions,
   renderAccountPicker,
   renderAnalytics,
@@ -38,6 +39,14 @@ import {
   renderHome,
   renderTransactions,
 } from './render';
+import {
+  applyCreated,
+  applyDeleted,
+  applyUpdated,
+  loadFirstPage,
+  loadMore,
+  reloadWindow,
+} from './history';
 import {
   accountsManagerDialog,
   confirmDialog,
@@ -142,18 +151,36 @@ function setPage(name: string): void {
   if (name === 'budget') void renderBudget();
 }
 
-/** Полное обновление всех экранов после изменения данных. */
-async function refreshAll(): Promise<void> {
+/**
+ * Обновление экранов после изменения данных.
+ *
+ * По умолчанию перезагружает только загруженное окно истории (не всю
+ * историю) — для массовых и внешних изменений (импорт, восстановление,
+ * проценты по долгам, регулярные правила). Одиночные мутации операций
+ * обновляют окно на месте и вызывают с { skipTransactions: true }.
+ */
+async function refreshAll(opts?: { skipTransactions?: boolean }): Promise<void> {
   await loadCore();
   invalidateAnalytics();
+  if (!opts?.skipTransactions) await reloadWindow();
   await renderHome();
-  renderTransactions();
+  await renderTransactions();
   renderCategoryFilterOptions();
   renderAccountFilterOptions();
   syncMonthLabels();
   await renderBudget();
   const active = $('.page.active')?.id.replace('page-', '');
   if (active === 'analytics') await renderAnalytics(analyticsPeriod);
+}
+
+/** Удаление операции: строка убирается из окна на месте, без перезагрузки истории. */
+function afterTransactionRemoved(id: number): void {
+  void applyDeleted(id).then(() => refreshAll({ skipTransactions: true }));
+}
+
+/** Восстановление операции (undo): строка вставляется в окно на месте. */
+function afterTransactionRestored(tx: Transaction): void {
+  void applyCreated(tx).then(() => refreshAll({ skipTransactions: true }));
 }
 
 // ---- Модальное окно операции ----
@@ -297,14 +324,17 @@ async function submitTransaction(e: Event): Promise<void> {
   };
   try {
     if (editingTransactionId) {
-      await api.updateTransaction(editingTransactionId, input);
+      const updated = await api.updateTransaction(editingTransactionId, input);
+      // Строка обновляется в загруженном окне на месте — без перезагрузки истории.
+      await applyUpdated(updated);
       toast('Операция обновлена');
     } else {
-      await api.createTransaction(input);
+      const created = await api.createTransaction(input);
+      await applyCreated(created);
       toast('Операция добавлена');
     }
     closeModal();
-    await refreshAll();
+    await refreshAll({ skipTransactions: true });
     // Предупреждение о бюджете месяца, к которому относится операция
     // (раньше проверялся выбранный в приложении месяц — «не тот»).
     if (input.type === 'expense') await warnIfBudgetExceeded(input.date.slice(0, 7));
@@ -571,57 +601,72 @@ function bindEvents(): void {
   // Автокатегории: подсказка по заметке с задержкой.
   $('#noteInput').addEventListener('input', scheduleSuggest);
 
-  // Переводы
+  // Переводы (операции не меняются — окно истории не перезагружаем)
   $('#transferBtn').addEventListener('click', async () => {
     const done = await transferDialog();
-    if (done) await refreshAll();
+    if (done) await refreshAll({ skipTransactions: true });
   });
 
-  // Список операций: фильтры, поиск
+  // Список операций: фильтры, поиск (запрос к backend с задержкой)
   $('#transactionFilters').addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-filter]');
     if (!btn) return;
     $$('#transactionFilters button').forEach((x) => x.classList.toggle('selected', x === btn));
-    renderTransactions();
+    void renderTransactions();
   });
-  $('#transactionSearch').addEventListener('input', renderTransactions);
+  let searchTimer: number | null = null;
+  $('#transactionSearch').addEventListener('input', () => {
+    if (searchTimer !== null) window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => void renderTransactions(), 300);
+  });
   $('#clearSearch').addEventListener('click', () => {
     ($('#transactionSearch') as HTMLInputElement).value = '';
-    renderTransactions();
+    void renderTransactions();
   });
   $('#filterToggle').addEventListener('click', () => $('#extraFilters').classList.toggle('hidden'));
   $('#resetFilters').addEventListener('click', () => {
     ($('#categoryFilter') as HTMLSelectElement).value = 'all';
     ($('#accountFilter') as HTMLSelectElement).value = 'all';
+    ($('#periodFilter') as HTMLSelectElement).value = 'all';
     ($('#transactionSearch') as HTMLInputElement).value = '';
     $$('#transactionFilters button').forEach((b) => b.classList.toggle('selected', (b as HTMLElement).dataset.filter === 'all'));
-    renderTransactions();
+    void renderTransactions();
   });
-  $('#categoryFilter').addEventListener('change', renderTransactions);
-  $('#accountFilter').addEventListener('change', renderTransactions);
+  $('#categoryFilter').addEventListener('change', () => void renderTransactions());
+  $('#accountFilter').addEventListener('change', () => void renderTransactions());
+  $('#periodFilter').addEventListener('change', () => void renderTransactions());
 
-  // Клик по операции → детали (переводы — свои детали)
+  // Клик по операции → детали (переводы — свои детали); кнопки догрузки истории
   $('#allTransactions').addEventListener('click', (e) => {
-    const transferRow = (e.target as HTMLElement).closest('[data-transfer-id]') as HTMLElement | null;
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-history-more]')) {
+      void loadMore().then(() => paintTransactions());
+      return;
+    }
+    if (target.closest('[data-history-retry]')) {
+      void loadFirstPage().then(() => paintTransactions());
+      return;
+    }
+    const transferRow = target.closest('[data-transfer-id]') as HTMLElement | null;
     if (transferRow) {
       const id = Number(transferRow.dataset.transferId);
       const transfer = store.transfers.find((x) => x.id === id);
-      if (transfer) transferDetails(transfer, () => void refreshAll());
+      if (transfer) transferDetails(transfer, () => void refreshAll({ skipTransactions: true }));
       return;
     }
-    const row = (e.target as HTMLElement).closest('.transaction-row') as HTMLElement | null;
+    const row = target.closest('.transaction-row') as HTMLElement | null;
     if (!row) return;
     const id = Number(row.dataset.id);
     const tx = store.transactions.find((t) => t.id === id);
     if (!tx) return;
-    transactionDetails(tx, (t) => openModal(t.type, t), () => void refreshAll());
+    transactionDetails(tx, (t) => openModal(t.type, t), () => afterTransactionRemoved(tx.id), afterTransactionRestored);
   });
   $('#recentTransactions').addEventListener('click', (e) => {
     const transferRow = (e.target as HTMLElement).closest('[data-transfer-id]') as HTMLElement | null;
     if (transferRow) {
       const id = Number(transferRow.dataset.transferId);
       const transfer = store.transfers.find((x) => x.id === id);
-      if (transfer) transferDetails(transfer, () => void refreshAll());
+      if (transfer) transferDetails(transfer, () => void refreshAll({ skipTransactions: true }));
       return;
     }
     const row = (e.target as HTMLElement).closest('.transaction-row') as HTMLElement | null;
@@ -630,7 +675,7 @@ function bindEvents(): void {
     const tx = store.transactions.find((t) => t.id === id);
     if (!tx) return;
     setPage('transactions');
-    transactionDetails(tx, (t) => openModal(t.type, t), () => void refreshAll());
+    transactionDetails(tx, (t) => openModal(t.type, t), () => afterTransactionRemoved(tx.id), afterTransactionRestored);
   });
 
   // Счета: клик по карточке → операции этого счёта
@@ -646,7 +691,7 @@ function bindEvents(): void {
     setPage('transactions');
     $('#extraFilters').classList.remove('hidden');
     ($('#accountFilter') as HTMLSelectElement).value = String(id);
-    renderTransactions();
+    void renderTransactions();
   });
   $('#manageAccounts').addEventListener('click', () => accountsManagerDialog(() => void refreshAll()));
   $('#manageAccountsSetting').addEventListener('click', () => accountsManagerDialog(() => void refreshAll()));
@@ -840,6 +885,9 @@ async function start(): Promise<void> {
     // не критично: backend мог уже применить правила
   }
 
+  // Первая страница истории операций (дальше — по кнопке «Показать ещё»).
+  await loadFirstPage();
+
   // Отметка переключателя уведомлений из настроек
   ($('#notificationsSetting') as HTMLInputElement).checked = store.settings?.budget_notifications ?? true;
   void updatePinRow();
@@ -848,7 +896,7 @@ async function start(): Promise<void> {
   syncMonthLabels();
   renderCategoryFilterOptions();
   renderAccountFilterOptions();
-  renderTransactions();
+  await renderTransactions();
   await renderHome();
   await renderBudget();
   renderIcons();

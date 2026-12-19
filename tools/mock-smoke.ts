@@ -6,6 +6,18 @@
  * (esbuild бандлит файл в CJS и выполняет в Node с localStorage-заглушкой)
  */
 import { createMockHandlers } from '../src/mock-backend';
+import { configureInvoke, type Transaction } from '../src/services/api';
+import {
+  DEFAULT_HISTORY_FILTER,
+  HISTORY_PAGE_SIZE,
+  applyCreated,
+  applyDeleted,
+  applyFilter,
+  applyUpdated,
+  history,
+  loadFirstPage,
+  loadMore,
+} from '../src/history';
 
 // Заглушка localStorage: mock-backend хранит базу в нём, а в Node его нет.
 const memory: Record<string, string> = {};
@@ -44,6 +56,18 @@ function call<T>(cmd: string, args: Record<string, unknown> = {}): T {
 
 function expect(cond: boolean, message: string): void {
   if (!cond) throw new Error(message);
+}
+
+/** Асинхронный шаг (для контроллера истории, который ходит в api). */
+async function astep(title: string, fn: () => Promise<void>): Promise<void> {
+  stepNo += 1;
+  try {
+    await fn();
+    console.log(`== [${stepNo}] ${title}`);
+  } catch (err) {
+    failures.push(`${stepNo}. ${title}: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`!! [${stepNo}] ${title}: ${err instanceof Error ? err.message : err}`);
+  }
 }
 
 function expectError(cmd: string, args: Record<string, unknown>, needle: string): void {
@@ -427,9 +451,72 @@ step('архив: карточка, история и связанные опе�
   expect(call<TxRow[]>('list_transactions', {}).length === txBefore - 1, 'удаление записи убирает её операцию процентов');
 });
 
-if (failures.length) {
-  console.error(`MOCK SMOKE FAILED: ${failures.length}/${stepNo} шагов упало`);
-  process.exit(1);
-} else {
-  console.log(`MOCK SMOKE OK: ${stepNo}/${stepNo} шагов пройдено`);
-}
+// ---- 20–22. Контроллер истории (frontend history.ts) поверх мок-команд ----
+// Проверяет постраничную загрузку и обновление окна на месте после мутаций.
+void (async () => {
+  configureInvoke(async (cmd, args) => {
+    const handler = handlers[cmd];
+    if (!handler) throw new Error(`Нет команды ${cmd}`);
+    return handler((args ?? {}) as Record<string, unknown>);
+  });
+  const today = new Date().toISOString().slice(0, 10);
+  const food = call<{ id: number; name: string }[]>('list_categories').find((c) => c.name === 'Продукты')!.id;
+
+  await astep('контроллер истории: первая страница, догрузка, итоги', async () => {
+    await applyFilter({ ...DEFAULT_HISTORY_FILTER });
+    await loadFirstPage();
+    const full = call<TxRow[]>('list_transactions', {});
+    expect(history.total === full.length, `total ${history.total} != ${full.length}`);
+    expect(history.items.length === Math.min(HISTORY_PAGE_SIZE, full.length), 'первая страница = 50');
+    expect(
+      history.items.map((t) => t.id).join(',') === full.slice(0, history.items.length).map((t) => t.id).join(','),
+      'порядок первой страницы как в полном списке',
+    );
+    await loadMore();
+    expect(history.items.length === Math.min(HISTORY_PAGE_SIZE * 2, full.length), 'догрузка второй страницы');
+    const ids = history.items.map((t) => t.id);
+    expect(new Set(ids).size === ids.length, 'операции не двоятся при догрузке');
+    const ft = call<{ income_minor: number; expense_minor: number }>('transactions_filter_totals', {});
+    expect(history.incomeMinor === ft.income_minor && history.expenseMinor === ft.expense_minor, 'итоги окна = итоги фильтра');
+  });
+
+  await astep('контроллер истории: создание/правка/удаление обновляют окно на месте', async () => {
+    await applyFilter({ ...DEFAULT_HISTORY_FILTER });
+    await loadFirstPage();
+    const before = history.total;
+    const created = call<Transaction>('create_transaction', {
+      input: { type: 'expense', category_id: food, amount_rubles: '77.77', date: today, note: 'контроллер тест', account_id: null },
+    });
+    await applyCreated(created);
+    expect(history.total === before + 1, 'total вырос после создания');
+    expect(history.items[0]?.id === created.id, 'созданная операция — первая (свежая дата)');
+    const updated = call<Transaction>('update_transaction', {
+      id: created.id,
+      input: { type: 'expense', category_id: food, amount_rubles: '88.88', date: today, note: 'контроллер тест', account_id: null },
+    });
+    await applyUpdated(updated);
+    expect(history.items.find((t) => t.id === created.id)?.amount_minor === 8888, 'сумма обновилась на месте');
+    expect(history.total === before + 1, 'total не изменился при правке');
+    call('delete_transaction', { id: created.id });
+    await applyDeleted(created.id);
+    expect(history.total === before, 'total вернулся после удаления');
+    expect(!history.items.some((t) => t.id === created.id), 'строка убрана из окна');
+  });
+
+  await astep('контроллер истории: фильтр и пустой результат', async () => {
+    await applyFilter({ ...DEFAULT_HISTORY_FILTER, type: 'expense', search: 'контроллер тест' });
+    expect(history.total === 0 && history.items.length === 0, 'удалённая заметка не находится');
+    await applyFilter({ ...DEFAULT_HISTORY_FILTER, type: 'expense' });
+    const full = call<TxRow[]>('list_transactions', { filter: { type: 'expense' } });
+    expect(history.total === full.length, 'total фильтра расходов');
+    expect(history.items.every((t) => t.type === 'expense'), 'страница только расходы');
+    await applyFilter({ ...DEFAULT_HISTORY_FILTER });
+  });
+
+  if (failures.length) {
+    console.error(`MOCK SMOKE FAILED: ${failures.length}/${stepNo} шагов упало`);
+    process.exit(1);
+  } else {
+    console.log(`MOCK SMOKE OK: ${stepNo}/${stepNo} шагов пройдено`);
+  }
+})();

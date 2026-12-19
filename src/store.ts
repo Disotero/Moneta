@@ -2,8 +2,11 @@
  * store.ts — клиентский кеш данных, загружаемых из backend.
  *
  * Единственный источник истины — SQLite через api.ts; этот модуль лишь
- * держит загруженные данные, чтобы не дёргать backend на каждый рендер,
- * и перезагружает всё после изменений.
+ * держит загруженные данные, чтобы не дёргать backend на каждый рендер.
+ *
+ * Операции живут в постраничном контроллере history.ts: store.transactions
+ * — зеркало загруженного окна (свежие страницы), а не вся история. Полная
+ * история после каждого действия не перезагружается.
  */
 
 import {
@@ -23,6 +26,7 @@ import {
 import { ALL_TIME_FROM, ALL_TIME_TO, analyticsRange, currentMonth } from './format';
 
 export interface Store {
+  /** Загруженное окно истории (зеркало history.items), не вся история. */
   transactions: Transaction[];
   categories: Category[];
   accounts: Account[];
@@ -61,10 +65,9 @@ export function invalidateAnalytics(): void {
   categoryBudgetCache.clear();
 }
 
-/** Полная перезагрузка списков (категории, счета, операции, переводы). */
+/** Перезагрузка справочников и переводов. Операции — постранично в history.ts. */
 export async function loadCore(): Promise<void> {
   store.categories = await api.listCategories();
-  store.transactions = await api.listTransactions();
   store.accounts = await api.listAccounts();
   store.transfers = await api.listTransfers();
 }

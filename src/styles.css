@@ -741,8 +741,10 @@ h2 { font-size: 14px; line-height: 1.3; letter-spacing: -0.1px; font-weight: 600
 .filter-chips button:hover { border-color: var(--line-strong); }
 .filter-chips button.selected { background: var(--text); color: var(--on-accent); border-color: var(--text); font-weight: 650; }
 
-.filter-extra { display: flex; gap: 10px; align-items: center; margin: -5px 0 14px; }
-.filter-extra select { flex: 1; }
+.filter-extra { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: -5px 0 14px; }
+.filter-extra select { flex: 1; min-width: 120px; }
+.history-count { margin: 12px 0 0; color: var(--muted); font-size: 11px; text-align: center; }
+.history-more { margin-top: 8px; }
 .filter-extra select, .form-two input {
   background: var(--bg3);
   color: var(--text2);

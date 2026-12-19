@@ -833,11 +833,12 @@ pub fn add_payment(
         // Проценты по кредиту и долгу «я должен» — расход; полученные
         // проценты по займу — доход (без двойного учёта: их в delta нет).
         if interest > 0 && account_id.is_some() && debt.kind != KIND_DEPOSIT {
-            let (tx_type, category) = if debt.kind == KIND_BANK_CREDIT || debt.kind == KIND_PERSONAL_DEBT {
-                ("expense", CATEGORY_INTEREST_EXPENSE)
-            } else {
-                ("income", CATEGORY_INTEREST_INCOME)
-            };
+            let (tx_type, category) =
+                if debt.kind == KIND_BANK_CREDIT || debt.kind == KIND_PERSONAL_DEBT {
+                    ("expense", CATEGORY_INTEREST_EXPENSE)
+                } else {
+                    ("income", CATEGORY_INTEREST_INCOME)
+                };
             let category_id = interest_category(conn, category, tx_type)?;
             let created = crate::transactions::create(
                 conn,
@@ -1174,7 +1175,10 @@ mod tests {
             totals.expense_minor, 100_000,
             "проценты по личному долгу — расход"
         );
-        assert_eq!(totals.income_minor, 0, "проценты по личному долгу — не доход");
+        assert_eq!(
+            totals.income_minor, 0,
+            "проценты по личному долгу — не доход"
+        );
     }
 
     #[test]

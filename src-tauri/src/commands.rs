@@ -425,9 +425,7 @@ pub fn withdraw_goal(
 // ---------- Долги, кредиты и вклады (П-4) ----------
 
 #[tauri::command]
-pub fn list_debts(
-    state: State<'_, AppState>,
-) -> Result<Vec<debts::Debt>, ErrorPayload> {
+pub fn list_debts(state: State<'_, AppState>) -> Result<Vec<debts::Debt>, ErrorPayload> {
     with_db(&state, debts::list)
 }
 

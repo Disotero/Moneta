@@ -1518,6 +1518,9 @@ export function createMockHandlers(): Record<string, Handler> {
       }
       const inp = input as DebtPaymentInput;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.payment_date)) throw new Error('Некорректная дата');
+      if (inp.payment_date < debt.start_date) {
+        throw new Error('Дата движения не может быть раньше даты открытия записи');
+      }
       const sums = debtSums(db, debt);
       const remaining = debt.kind === 'deposit'
         ? Math.max(0, sums.topups + sums.paidInterest - sums.withdrawn)
@@ -1564,11 +1567,12 @@ export function createMockHandlers(): Record<string, Handler> {
         delta = matchDebtDelta(debt.kind, paymentType, principal, withdrawal);
       }
 
-      // Проценты по кредиту — расход, полученные проценты по займу — доход.
+      // Проценты по кредиту и личному долгу — расход, по займу — доход.
       let transactionId: number | null = null;
       if (interest > 0 && accountId != null && debt.kind !== 'deposit') {
-        const txType = debt.kind === 'bank_credit' ? 'expense' : 'income';
-        const categoryName = debt.kind === 'bank_credit'
+        const isOwnInterest = debt.kind === 'bank_credit' || debt.kind === 'personal_debt';
+        const txType = isOwnInterest ? 'expense' : 'income';
+        const categoryName = isOwnInterest
           ? 'Проценты по кредитам'
           : 'Проценты по вкладам и займам';
         const categoryId = ensureMockCategory(db, categoryName, txType);

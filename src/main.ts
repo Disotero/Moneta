@@ -57,7 +57,7 @@ import {
   transferDialog,
 } from './dialogs';
 import { maybeLock } from './lock';
-import { $, $$, renderIcons, toast, toastWithAction } from './ui';
+import { $, $$, escapeHtml, renderIcons, toast, toastWithAction } from './ui';
 
 // ---- Инициализация транспорта ----
 
@@ -184,7 +184,7 @@ async function suggestCategoryByNote(): Promise<void> {
     if (!stillCurrent) return;
     selectedCategoryId = suggestion.category_id;
     renderCategoryPicker(selectedType, selectedCategoryId);
-    hint.innerHTML = `<i data-lucide="sparkles"></i> Категория «${suggestion.category_name}» выбрана по истории (${suggestion.matches} ${suggestion.matches === 1 ? 'операция' : 'операции'})`;
+    hint.innerHTML = `<i data-lucide="sparkles"></i> Категория «${escapeHtml(suggestion.category_name)}» выбрана по истории (${suggestion.matches} ${suggestion.matches === 1 ? 'операция' : 'операции'})`;
     hint.classList.remove('hidden');
     renderIcons();
   } catch {

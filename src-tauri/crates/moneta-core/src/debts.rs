@@ -806,6 +806,13 @@ pub fn add_payment(
         ));
     }
     let (payment_type, principal, interest, withdrawal) = resolve_payment(&debt, input)?;
+    // Движение раньше даты открытия ломает бегущий остаток истории записи
+    // (остаток уходит в минус и клампится в ноль) — запрещаем сразу.
+    if input.payment_date < debt.start_date {
+        return Err(MonetaError::msg(
+            "Дата движения не может быть раньше даты открытия записи",
+        ));
+    }
     // Счёт движения: из ввода или из записи; движение без счёта —
     // только в истории записи (старое поведение для отвязанных записей).
     let account_id = match input.account_id.or(debt.account_id) {
@@ -823,9 +830,10 @@ pub fn add_payment(
 
     let mut tx_id: Option<i64> = None;
     in_tx(conn, || {
-        // Проценты по кредиту — расход; полученные проценты по займу — доход.
+        // Проценты по кредиту и долгу «я должен» — расход; полученные
+        // проценты по займу — доход (без двойного учёта: их в delta нет).
         if interest > 0 && account_id.is_some() && debt.kind != KIND_DEPOSIT {
-            let (tx_type, category) = if debt.kind == KIND_BANK_CREDIT {
+            let (tx_type, category) = if debt.kind == KIND_BANK_CREDIT || debt.kind == KIND_PERSONAL_DEBT {
                 ("expense", CATEGORY_INTEREST_EXPENSE)
             } else {
                 ("income", CATEGORY_INTEREST_INCOME)
@@ -1142,6 +1150,54 @@ mod tests {
             .into_iter()
             .find(|d| d.id == id)
             .unwrap()
+    }
+
+    #[test]
+    fn personal_debt_interest_is_expense_not_income() {
+        let conn = open_in_memory().unwrap();
+        let cash = cash_id(&conn);
+
+        // «Я должен»: долг с процентами — я плачу сверх тела, это расход.
+        let mut owed = input(KIND_PERSONAL_DEBT, "Долг Ивану", "20000", "20");
+        owed.person = "Иван".into();
+        owed.account_id = Some(cash);
+        let debt = create(&conn, &owed).unwrap();
+        assert_eq!(balance(&conn, cash), 2_000_000);
+
+        // Возврат 10 000 тела + 1 000 процентов: со счёта должно уйти 11 000,
+        // проценты — операция расхода, а не дохода.
+        let updated = add_payment(&conn, debt.id, &pay("10000", "1000")).unwrap();
+        assert_eq!(updated.paid_interest_minor, 100_000);
+        assert_eq!(balance(&conn, cash), 2_000_000 - 1_100_000);
+        let totals = crate::analytics::totals(&conn, "1900-01-01", "9999-12-31").unwrap();
+        assert_eq!(
+            totals.expense_minor, 100_000,
+            "проценты по личному долгу — расход"
+        );
+        assert_eq!(totals.income_minor, 0, "проценты по личному долгу — не доход");
+    }
+
+    #[test]
+    fn payment_before_start_date_is_rejected() {
+        let conn = open_in_memory().unwrap();
+        let cash = cash_id(&conn);
+        let mut owed = input(KIND_PERSONAL_DEBT, "Долг Сергею", "20000", "0");
+        owed.person = "Сергей".into();
+        owed.account_id = Some(cash);
+        let debt = create(&conn, &owed).unwrap();
+        // create() ставит start_date из input: "2026-01-15".
+
+        // Движение «задним числом» раньше открытия записи ломает бегущий
+        // остаток — должно быть отклонено.
+        let mut backdated = pay("1000", "0");
+        backdated.payment_date = "2026-01-01".into();
+        let err = add_payment(&conn, debt.id, &backdated).unwrap_err();
+        assert!(err.to_string().contains("раньше даты открытия"));
+
+        // Ровно дата открытия допустима (стартовое движение и так ей равно).
+        let mut on_start = pay("1000", "0");
+        on_start.payment_date = "2026-01-15".into();
+        assert!(add_payment(&conn, debt.id, &on_start).is_ok());
     }
 
     #[test]

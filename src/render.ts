@@ -9,7 +9,7 @@
 import type { Account, CategoryShare, Goal, PeriodTotals, Transaction, Transfer, TrendPoint } from './services/api';
 import { api } from './services/api';
 import { analyticsRange, currentMonth, formatDate, monthBounds, money, percent, previousAnalyticsRange, shiftMonth, shortBucketLabel, signedMoney, todayIso } from './format';
-import { allTimeTotals, budgetFor, categoryBudgetsFor, sharesFor, store, totalsFor, trendFor, visibleCategories } from './store';
+import { budgetFor, categoryBudgetsFor, sharesFor, store, totalsFor, trendFor, visibleCategories } from './store';
 import { $, $$, emptyState, escapeHtml, renderIcons } from './ui';
 import { animateProgress, countUp, staggerIn } from './motion';
 import { dayBudgetInsight, forecastInsight, insightMarkup, runwayInsight, upcomingThisMonth } from './insights';
@@ -46,12 +46,18 @@ export function transferMarkup(x: Transfer): string {
   </article>`;
 }
 
-/** Сводка: баланс за всё время, доходы и расходы за текущий месяц. */
+/** Сводка: общий баланс по счетам, доходы и расходы за текущий месяц. */
 export async function renderHome(): Promise<void> {
-  const allTime = await allTimeTotals();
   const [monthFrom] = monthBounds(currentMonth());
   const monthTotals = await totalsFor(monthFrom, todayIso());
-  countUp($('#totalBalance') as HTMLElement, allTime.net_rubles);
+  // «Общий баланс» — сумма текущих балансов активных счетов, как в карточках
+  // ниже и в подсказках («денег хватит до»). Баланс счёта уже включает
+  // движения по кредитам и вкладам; прежняя метрика «доходы − расходы за всё
+  // время» их не видела и противоречила сумме карточек. Суммируем копейки —
+  // и переводим в рубли один раз в конце.
+  const activeAccounts = store.accounts.filter((a) => !a.is_archived);
+  const totalBalanceMinor = activeAccounts.reduce((sum, a) => sum + a.balance_minor, 0);
+  countUp($('#totalBalance') as HTMLElement, totalBalanceMinor / 100);
   $('#homeIncome').textContent = money(monthTotals.income_rubles);
   $('#homeExpense').textContent = money(monthTotals.expense_rubles);
 

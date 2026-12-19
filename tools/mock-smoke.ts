@@ -265,6 +265,168 @@ step('ошибки: два движения за раз, снятие больш
   expectError('add_debt_payment', { debtId: dep.id, input: { payment_date: '2026-06-10', withdrawal_rubles: '9999999' } }, 'больше суммы вклада');
 });
 
+// ---- 15. Постраничная история: границы страниц и стабильный порядок ----
+interface TxRow { id: number; type: string; category_id: number; account_id: number; amount_minor: number; date: string; note: string }
+interface PageRow { items: TxRow[]; total: number; income_minor: number; expense_minor: number; limit: number; offset: number }
+
+step('пагинация: границы страниц, одинаковые даты, стабильный порядок', () => {
+  const cats = call<{ id: number; name: string; type: string }[]>('list_categories');
+  const food = cats.find((c) => c.name === 'Продукты')!.id;
+  const salary = cats.find((c) => c.name === 'Зарплата')!.id;
+  const accounts = call<{ id: number }[]>('list_accounts');
+  const base = call<TxRow[]>('list_transactions', {}).length;
+  // 120 операций: 10 дат по 12 операций (одинаковые даты), доход/расход.
+  for (let i = 0; i < 120; i += 1) {
+    const income = i % 6 === 0;
+    call('create_transaction', {
+      input: {
+        type: income ? 'income' : 'expense',
+        category_id: income ? salary : food,
+        amount_rubles: income ? '500' : '100.01',
+        date: `2026-07-${String(1 + (i % 10)).padStart(2, '0')}`,
+        note: income ? 'зарплата' : 'обед в магазине',
+        account_id: accounts[i % 2].id,
+      },
+    });
+  }
+  const full = call<TxRow[]>('list_transactions', {});
+  expect(full.length === base + 120, `ожидали ${base + 120} операций, а их ${full.length}`);
+  const sizes: number[] = [];
+  const seen: number[] = [];
+  for (const offset of [0, 50, 100, 150]) {
+    const page = call<PageRow>('list_transactions_page', { limit: 50, offset });
+    expect(page.total === base + 120, `total ${page.total} на offset ${offset}`);
+    sizes.push(page.items.length);
+    seen.push(...page.items.map((t) => t.id));
+  }
+  const total = base + 120;
+  const expectedSizes = [0, 50, 100, 150].map((off) => Math.max(0, Math.min(50, total - off)));
+  expect(sizes.join(',') === expectedSizes.join(','), `границы страниц: ${sizes.join(',')}, ожидали ${expectedSizes.join(',')}`);
+  expect(seen.length === full.length, 'страницы покрыли все операции');
+  expect(new Set(seen).size === seen.length, 'операции не двоятся между страницами');
+  expect(seen.join(',') === full.map((t) => t.id).join(','), 'порядок страниц как в полном списке');
+  // Одинаковые даты упорядочены по id по убыванию.
+  for (let i = 1; i < full.length; i += 1) {
+    const a = full[i - 1]!;
+    const b = full[i]!;
+    expect(a.date > b.date || (a.date === b.date && a.id > b.id), `порядок нарушен на ${i}`);
+  }
+});
+
+// ---- 16. Фильтры и период применяются до пагинации, пустой результат ----
+step('пагинация: фильтры и период до пагинации, пустой результат', () => {
+  const cats = call<{ id: number; name: string }[]>('list_categories');
+  const food = cats.find((c) => c.name === 'Продукты')!.id;
+  const accounts = call<{ id: number }[]>('list_accounts');
+  const filtered = call<TxRow[]>('list_transactions', { filter: { type: 'expense', category_id: food } });
+  const page = call<PageRow>('list_transactions_page', { filter: { type: 'expense', category_id: food }, limit: 7, offset: 0 });
+  expect(page.total === filtered.length, `total фильтра ${page.total} != ${filtered.length}`);
+  expect(page.items.length === 7, 'страница 7 из фильтра');
+  expect(page.items.every((t) => t.type === 'expense' && t.category_id === food), 'фильтр соблюдён на странице');
+  const deep = call<PageRow>('list_transactions_page', { filter: { type: 'expense', category_id: food }, limit: 7, offset: filtered.length - 3 });
+  expect(deep.items.length === 3, `глубокая страница фильтра: ${deep.items.length}`);
+
+  // Поиск по комментарию (кириллица, другой регистр) — до пагинации.
+  const bySearch = call<PageRow>('list_transactions_page', { filter: { search: 'ОБЕД' }, limit: 50, offset: 0 });
+  const searchFull = call<TxRow[]>('list_transactions', { filter: { search: 'обед' } });
+  expect(bySearch.total === searchFull.length && bySearch.total === 100, `поиск «обед»: ${bySearch.total}`);
+
+  // Поиск по названию счёта и фильтр по счёту.
+  const card = accounts[1]!;
+  const byAccount = call<PageRow>('list_transactions_page', { filter: { account_id: card.id }, limit: 50, offset: 0 });
+  const accountFull = call<TxRow[]>('list_transactions', { filter: { account_id: card.id } });
+  expect(byAccount.total === accountFull.length, `фильтр по счёту: ${byAccount.total}`);
+  expect(byAccount.items.every((t) => t.account_id === card.id), 'страница только по счёту');
+
+  // Период.
+  const byPeriod = call<PageRow>('list_transactions_page', { filter: { date_from: '2026-07-01', date_to: '2026-07-31' }, limit: 50, offset: 0 });
+  expect(byPeriod.total === 120, `период июля: ${byPeriod.total}`);
+
+  // Пустой результат.
+  const empty = call<PageRow>('list_transactions_page', { filter: { search: 'несуществующая заметка' }, limit: 50, offset: 0 });
+  expect(empty.total === 0 && empty.items.length === 0, 'пустой фильтр должен дать пустую страницу');
+  expect(empty.income_minor === 0 && empty.expense_minor === 0, 'итоги пустого фильтра — нули');
+});
+
+// ---- 17. Итоги не зависят от страницы ----
+step('пагинация: итоги страниц равны итогам за весь период', () => {
+  const full = call<TxRow[]>('list_transactions', {});
+  const income = full.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount_minor, 0);
+  const expense = full.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount_minor, 0);
+  const totals = call<{ income_minor: number; expense_minor: number }>('analytics_totals', { dateFrom: '1900-01-01', dateTo: '9999-12-31' });
+  expect(totals.income_minor === income && totals.expense_minor === expense, 'аналитика совпадает с полным списком');
+  const filterTotals = call<{ total: number; income_minor: number; expense_minor: number }>('transactions_filter_totals', {});
+  expect(filterTotals.total === full.length && filterTotals.income_minor === income && filterTotals.expense_minor === expense, 'итоги фильтра совпадают');
+  let offset = 0;
+  for (;;) {
+    const page = call<PageRow>('list_transactions_page', { limit: 50, offset });
+    expect(page.income_minor === income && page.expense_minor === expense, `итоги изменились на offset ${offset}`);
+    if (page.items.length === 0) break;
+    offset += 50;
+  }
+});
+
+// ---- 18. Длинная история: глубокая страница и полный обход ----
+step('пагинация: длинная история (600+ операций), глубокая страница', () => {
+  const cats = call<{ id: number; name: string }[]>('list_categories');
+  const food = cats.find((c) => c.name === 'Продукты')!.id;
+  const before = call<PageRow>('list_transactions_page', { limit: 1, offset: 0 }).total;
+  for (let i = 0; i < 600; i += 1) {
+    call('create_transaction', {
+      input: {
+        type: 'expense', category_id: food, amount_rubles: '10.01',
+        date: `2026-08-${String(1 + (i % 20)).padStart(2, '0')}`,
+        note: `длинная история ${i}`, account_id: null,
+      },
+    });
+  }
+  const full = call<TxRow[]>('list_transactions', {});
+  expect(full.length === before + 600, `длинная история: ${full.length}`);
+  const deep = call<PageRow>('list_transactions_page', { limit: 50, offset: full.length - 10 });
+  expect(deep.items.length === 10, `глубокая страница: ${deep.items.length}`);
+  expect(deep.items.map((t) => t.id).join(',') === full.slice(-10).map((t) => t.id).join(','), 'глубокая страница совпадает с хвостом');
+  const seen = new Set<number>();
+  let offset = 0;
+  for (;;) {
+    const page = call<PageRow>('list_transactions_page', { limit: 200, offset });
+    expect(page.total === full.length, 'total стабилен на длинной истории');
+    page.items.forEach((t) => seen.add(t.id));
+    if (page.items.length === 0) break;
+    offset += 200;
+  }
+  expect(seen.size === full.length, `обход страниц покрыл ${seen.size} из ${full.length}`);
+});
+
+// ---- 19. Архив: завершённая запись уходит с главной, история и операции целы ----
+step('архив: карточка, история и связанные операции сохраняются', () => {
+  const cash = call<{ id: number }[]>('list_accounts')[0].id;
+  const created = call<{ id: number }>('create_debt', {
+    input: {
+      kind: 'bank_credit', name: 'Архивный тест', principal_rubles: '1000',
+      annual_rate_percent: '0', start_date: '2026-09-01', note: '', icon: '', color: '',
+      account_id: cash,
+    },
+  });
+  call('add_debt_payment', { debtId: created.id, input: { payment_date: '2026-09-10', principal_rubles: '600', interest_rubles: '100', note: '' } });
+  const txBefore = call<TxRow[]>('list_transactions', {}).length;
+  const closed = call<{ status: string }>('add_debt_payment', { debtId: created.id, input: { payment_date: '2026-10-10', principal_rubles: '400', interest_rubles: '0', note: '' } });
+  expect(closed.status === 'completed', 'полное погашение завершает запись');
+  const debts = call<{ id: number; status: string }[]>('list_debts');
+  expect(debts.find((d) => d.id === created.id)!.status !== 'active', 'завершённая запись не активна (уходит с главной)');
+  const history = call<{ payment_type: string; principal_part_minor: number; interest_part_minor: number; total_minor: number; remaining_after_minor: number }[]>('list_debt_payments', { debtId: created.id });
+  expect(history.length === 3, `история завершённой записи: ${history.length} движения`);
+  const withInterest = history.find((p) => p.interest_part_minor > 0)!;
+  expect(withInterest.principal_part_minor === 60_000 && withInterest.interest_part_minor === 10_000, 'разбивка тело/проценты сохранена');
+  expect(withInterest.total_minor === 70_000 && withInterest.remaining_after_minor === 40_000, 'остаток после платежа сохранён');
+  expect(call<TxRow[]>('list_transactions', {}).length === txBefore, 'автозавершение не удаляет операцию процентов');
+  const archived = call<{ status: string }>('set_debt_archived', { id: created.id, archivedDate: '2026-11-01' });
+  expect(archived.status === 'archived', 'запись архивирована');
+  expect(call<unknown[]>('list_debt_payments', { debtId: created.id }).length === 3, 'история доступна в архиве');
+  expect(call<TxRow[]>('list_transactions', {}).length === txBefore, 'архивация не удаляет связанные операции');
+  call('delete_debt', { id: created.id });
+  expect(call<TxRow[]>('list_transactions', {}).length === txBefore - 1, 'удаление записи убирает её операцию процентов');
+});
+
 if (failures.length) {
   console.error(`MOCK SMOKE FAILED: ${failures.length}/${stepNo} шагов упало`);
   process.exit(1);

@@ -599,6 +599,30 @@ function catDto(c: MockCategory): Category {
   return { ...c };
 }
 
+/**
+ * Фильтр операций (как filter_clause в moneta-core): период, тип,
+ * категория, счёт, поиск по категории/заметке/счёту без учёта регистра.
+ * Сортировка стабильна: дата по убыванию, при равных датах — id по убыванию.
+ */
+function filterMockTransactions(db: MockDb, f: TransactionFilter): MockTransaction[] {
+  let list = db.transactions.slice();
+  if (f.date_from) list = list.filter((t) => t.date >= f.date_from!);
+  if (f.date_to) list = list.filter((t) => t.date <= f.date_to!);
+  if (f.type) list = list.filter((t) => t.type === f.type);
+  if (f.category_id != null) list = list.filter((t) => t.category_id === f.category_id);
+  if (f.account_id != null) list = list.filter((t) => t.account_id === f.account_id);
+  const q = f.search?.trim().toLowerCase() ?? '';
+  if (q) {
+    list = list.filter((t) => {
+      const cat = db.categories.find((c) => c.id === t.category_id);
+      const account = db.accounts.find((a) => a.id === t.account_id);
+      return `${cat?.name ?? ''} ${t.note} ${account?.name ?? ''}`.toLowerCase().includes(q);
+    });
+  }
+  list.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
+  return list;
+}
+
 /** DTO перевода: с именами счетов на концах. */
 function transferDto(db: MockDb, x: MockTransfer): Transfer {
   const from = db.accounts.find((a) => a.id === x.from_account_id);
@@ -916,22 +940,37 @@ export function createMockHandlers(): Record<string, Handler> {
       return null;
     },
 
-    list_transactions: ({ filter }) => {
+    list_transactions: ({ filter }) =>
+      filterMockTransactions(db, (filter ?? {}) as TransactionFilter).map((t) => txDto(db, t)),
+
+    // Постраничная история (как list_transactions_page в moneta-core):
+    // фильтры до пагинации, сортировка дата ↓ / id ↓, итоги по всему набору.
+    list_transactions_page: ({ filter, limit, offset }) => {
       const f = (filter ?? {}) as TransactionFilter;
-      let list = db.transactions.slice();
-      if (f.date_from) list = list.filter((t) => t.date >= f.date_from!);
-      if (f.date_to) list = list.filter((t) => t.date <= f.date_to!);
-      if (f.type) list = list.filter((t) => t.type === f.type);
-      if (f.category_id != null) list = list.filter((t) => t.category_id === f.category_id);
-      if (f.search) {
-        const q = f.search.toLowerCase();
-        list = list.filter((t) => {
-          const cat = db.categories.find((c) => c.id === t.category_id);
-          return `${cat?.name ?? ''} ${t.note}`.toLowerCase().includes(q);
-        });
-      }
-      list.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
-      return list.map((t) => txDto(db, t));
+      const rawLimit = Number(limit ?? 50);
+      const lim = Math.min(200, Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 50));
+      const rawOffset = Number(offset ?? 0);
+      const off = Math.max(0, Number.isFinite(rawOffset) ? Math.floor(rawOffset) : 0);
+      const all = filterMockTransactions(db, f);
+      const income = all.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount_minor, 0);
+      const expense = all.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount_minor, 0);
+      return {
+        items: all.slice(off, off + lim).map((t) => txDto(db, t)),
+        total: all.length,
+        income_minor: income,
+        expense_minor: expense,
+        limit: lim,
+        offset: off,
+      };
+    },
+
+    transactions_filter_totals: ({ filter }) => {
+      const all = filterMockTransactions(db, (filter ?? {}) as TransactionFilter);
+      return {
+        total: all.length,
+        income_minor: all.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount_minor, 0),
+        expense_minor: all.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount_minor, 0),
+      };
     },
 
     create_transaction: ({ input }) => {

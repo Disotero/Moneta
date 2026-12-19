@@ -1463,6 +1463,74 @@ mod tests {
         assert_eq!(back.status, "active");
     }
 
+    /// Закрытые и архивные записи уходят с главной (status != active),
+    /// но карточка, история платежей и физически связанные операции
+    /// процентов остаются нетронутыми.
+    #[test]
+    fn closed_and_archived_keep_card_payments_and_linked_transactions() {
+        let conn = open_in_memory().unwrap();
+        let cash = cash_id(&conn);
+        let mut credit_input = input(KIND_BANK_CREDIT, "Кредит с процентами", "100000", "10");
+        credit_input.account_id = Some(cash);
+        let credit = create(&conn, &credit_input).unwrap();
+        add_payment(&conn, credit.id, &pay("60000", "500")).unwrap();
+
+        let tx_count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(tx_count(&conn), 1, "проценты создали операцию расхода");
+
+        // Полное погашение: запись автоматически завершена.
+        let closed = add_payment(&conn, credit.id, &pay("40000", "0")).unwrap();
+        assert_eq!(closed.status, "completed");
+        assert_eq!(tx_count(&conn), 1, "автозавершение не удаляет операции");
+
+        // История доступна и после завершения: разбивка и остатки целы.
+        let history = list_payments(&conn, credit.id).unwrap();
+        assert_eq!(history.len(), 3);
+        let interest_payment = history.iter().find(|p| p.interest_part_minor > 0).unwrap();
+        assert_eq!(interest_payment.principal_part_minor, 6_000_000);
+        assert_eq!(interest_payment.interest_part_minor, 50_000);
+        assert_eq!(interest_payment.total_minor, 6_050_000);
+        assert_eq!(interest_payment.remaining_after_minor, 4_000_000);
+        assert_eq!(interest_payment.account_delta_minor, -6_000_000);
+        assert_eq!(
+            history[0].remaining_after_minor, 0,
+            "последний платёж закрыл долг"
+        );
+
+        // Ручная архивация: карточка и история остаются, операции целы.
+        let archived = set_archived(&conn, credit.id, "2026-04-01").unwrap();
+        assert_eq!(archived.status, "archived");
+        assert_eq!(list_payments(&conn, credit.id).unwrap().len(), 3);
+        assert_eq!(
+            tx_count(&conn),
+            1,
+            "архивация не удаляет связанные операции"
+        );
+
+        // В списке запись не активна — главная показывает только active.
+        let all = list(&conn).unwrap();
+        let listed = all.iter().find(|d| d.id == credit.id).unwrap();
+        assert_ne!(listed.status, "active");
+        assert!(listed.is_closed);
+
+        // Вклад: полное снятие завершает запись, история остаётся доступной.
+        let mut dep_input = input(KIND_DEPOSIT, "Вклад до закрытия", "50000", "0");
+        dep_input.account_id = Some(cash);
+        let deposit = create(&conn, &dep_input).unwrap();
+        let mut withdraw_all = pay("", "");
+        withdraw_all.withdrawal_rubles = "50000".into();
+        withdraw_all.payment_date = "2026-03-01".into();
+        let closed_deposit = add_payment(&conn, deposit.id, &withdraw_all).unwrap();
+        assert_eq!(closed_deposit.status, "completed");
+        let dep_history = list_payments(&conn, deposit.id).unwrap();
+        assert_eq!(dep_history.len(), 2);
+        assert_eq!(dep_history[0].payment_type, "withdrawal");
+        assert_eq!(dep_history[0].remaining_after_minor, 0);
+    }
+
     #[test]
     fn payment_without_account_stays_ledger_only() {
         let conn = open_in_memory().unwrap();

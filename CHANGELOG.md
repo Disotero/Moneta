@@ -3,7 +3,7 @@
 Все заметные изменения Moneta документируются здесь. Формат основан на
 [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — SemVer.
 
-## [Unreleased]
+## 1.6.0 — 2026-12-19
 
 ### Добавлено
 

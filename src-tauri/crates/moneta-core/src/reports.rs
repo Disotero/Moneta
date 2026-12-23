@@ -7,7 +7,7 @@
 //! генерация локальная, без сети. CSV экспортирует те же секции
 //! текстом с разделителем «;».
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use genpdf::Element as _;
 use rusqlite::Connection;
@@ -620,9 +620,12 @@ fn font_candidates() -> Vec<(String, String)> {
     list
 }
 
-/// Ищет первую доступную пару шрифтов и читает их в память.
-/// Возвращает ((обычные байты, копия для курсива), (жирные байты, копия)).
-fn load_font_bytes() -> Option<((Vec<u8>, Vec<u8>), (Vec<u8>, Vec<u8>))> {
+/// Байты одного шрифта и его копия (для второй стилистики семейства).
+type FontBytes = (Vec<u8>, Vec<u8>);
+
+/// Ищет первую доступную пару шрифтов и читает их в память:
+/// ((обычные, копия), (жирные, копия)).
+fn load_font_bytes() -> Option<(FontBytes, FontBytes)> {
     for (regular, bold) in font_candidates() {
         if let (Ok(reg), Ok(bold_bytes)) = (std::fs::read(&regular), std::fs::read(&bold)) {
             return Some(((reg.clone(), reg), (bold_bytes.clone(), bold_bytes)));

@@ -2546,7 +2546,7 @@ dependencies = [
 
 [[package]]
 name = "moneta"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "chrono",
  "moneta-core",
@@ -2563,7 +2563,7 @@ dependencies = [
 
 [[package]]
 name = "moneta-core"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "age",
  "genpdf",

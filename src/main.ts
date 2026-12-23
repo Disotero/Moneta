@@ -395,27 +395,23 @@ async function runImport(preview: (path: string) => ReturnType<typeof api.import
   const path = await pickOpenFile(['csv']);
   if (!path) return;
   const previewData = await preview(path);
-  importReportDialog(
-    previewData.valid_rows.length,
-    previewData.errors,
-    previewData.new_categories,
-    previewData.new_accounts ?? [],
-    async () => {
-      try {
-        const result = await api.importCsvApply(previewData);
-        await refreshAll();
-        const extra = [
-          result.created_categories ? `новых категорий: ${result.created_categories}` : '',
-          result.created_accounts ? `новых счетов: ${result.created_accounts}` : '',
-        ]
-          .filter(Boolean)
-          .join(', ');
-        toast(`Импортировано операций: ${result.imported}${extra ? `, ${extra}` : ''}`);
-      } catch (err) {
-        toast(err instanceof Error ? err.message : 'Не удалось импортировать');
-      }
-    },
-  );
+  importReportDialog(previewData, async (selectedRows) => {
+    try {
+      const result = await api.importCsvApply({ ...previewData, valid_rows: selectedRows });
+      await refreshAll();
+      const extra = [
+        result.created_categories ? `новых категорий: ${result.created_categories}` : '',
+        result.created_accounts ? `новых счетов: ${result.created_accounts}` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const skipped = previewData.valid_rows.length - selectedRows.length;
+      const skippedNote = skipped ? ` (пропущено совпадений: ${skipped})` : '';
+      toast(`Импортировано операций: ${result.imported}${skippedNote}${extra ? `, ${extra}` : ''}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Не удалось импортировать');
+    }
+  });
 }
 
 async function importData(): Promise<void> {

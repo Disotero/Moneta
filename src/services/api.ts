@@ -365,6 +365,12 @@ export interface ImportPreview {
     note: string;
     /** Счёт операции из CSV; null/undefined — счёт по умолчанию. */
     account?: string | null;
+    /** Совпадение с базой: new | duplicate | possible; undefined — new. */
+    status?: string | null;
+    /** id существующей операции, с которой совпала строка. */
+    duplicate_of?: number | null;
+    /** Пояснение совпадения для отчёта импорта. */
+    match_info?: string | null;
   }[];
   errors: { line: number; message: string }[];
   new_categories: { name: string; type: TxType }[];

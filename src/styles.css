@@ -1074,6 +1074,44 @@ html[data-theme='light'] .modal-backdrop { background: #16202ea6; }
 }
 .import-error-row { font-size: 10.5px; line-height: 1.45; color: var(--red); }
 
+.import-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 8px;
+  background: var(--bg1);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.import-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 7px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.import-row:hover { background: var(--bg2); }
+.import-row input[type='checkbox'] { margin-top: 2px; accent-color: var(--accent, #7c9cff); }
+.import-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.import-row-line { font-size: 11.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.import-row small { font-size: 10px; color: var(--muted); }
+.import-row-duplicate { opacity: 0.62; }
+.import-badge {
+  align-self: flex-start;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  width: fit-content;
+}
+.import-badge.dup { background: rgba(255, 99, 99, 0.14); color: var(--red); }
+.import-badge.poss { background: rgba(255, 193, 88, 0.16); color: #d99a2b; }
+
 .search-field input[type='search']::-webkit-search-cancel-button,
 .search-field input[type='search']::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
 .search-field input::-ms-clear, .search-field input::-ms-reveal { display: none; width: 0; height: 0; }

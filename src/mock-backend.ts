@@ -44,6 +44,12 @@ import type {
   PurchaseScenarioResult,
   ExpenseChangeInput,
   ExpenseChangeResult,
+  HabitsReport,
+  MonthHabit,
+  CategoryTrend,
+  UnusualTx,
+  RecurringBuy,
+  BudgetVsActual,
 } from './services/api';
 
 /** Парсит ставку «12.5» в сотые доли процента (мок). */
@@ -780,6 +786,255 @@ function averageMonthlySavingsMock(db: MockDb): number {
     sum += net;
   }
   return Math.floor(sum / 3);
+}
+
+const HABITS_MONTHS = 6;
+const HABITS_TREND_PERCENT = 30;
+const HABITS_TREND_FLOOR = 100_000;
+const HABITS_UNUSUAL_FACTOR = 3;
+const HABITS_RECURRING_MIN_COUNT = 3;
+const HABITS_RECURRING_MAX_SINGLE = 500_000;
+
+function monthListMock(today: string, count: number): string[] {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  const out: string[] = [];
+  for (let back = count - 1; back >= 0; back -= 1) {
+    const total = year * 12 + (month - 1) - back;
+    const y = Math.floor(total / 12);
+    const m = ((total % 12) + 12) % 12 + 1;
+    out.push(`${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}`);
+  }
+  return out;
+}
+
+function mockMonthBounds(month: string): [string, string] {
+  const year = Number(month.slice(0, 4));
+  const m = Number(month.slice(5, 7));
+  const last = daysInMonth(year, m);
+  return [`${month}-01`, `${month}-${String(last).padStart(2, '0')}`];
+}
+
+function mockCategorySpend(db: MockDb, categoryId: number, from: string, to: string): number {
+  return db.transactions
+    .filter((t) => t.type === 'expense' && t.category_id === categoryId && t.date >= from && t.date <= to)
+    .reduce((s, t) => s + t.amount_minor, 0);
+}
+
+function mockHabitsReport(db: MockDb): HabitsReport {
+  const today = todayIso();
+  const months = monthListMock(today, HABITS_MONTHS);
+  const current = months[months.length - 1]!;
+  const fullMonths = months.slice(0, months.length - 1);
+
+  const monthHabits: MonthHabit[] = [];
+  let prevExpense: number | null = null;
+  for (let i = 0; i < months.length; i += 1) {
+    const month = months[i]!;
+    const [from, to] = mockMonthBounds(month);
+    const inPeriod = db.transactions.filter((t) => t.date >= from && t.date <= to);
+    const income = inPeriod.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount_minor, 0);
+    const expense = inPeriod.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount_minor, 0);
+    monthHabits.push({
+      month,
+      income_minor: income,
+      expense_minor: expense,
+      net_minor: income - expense,
+      expense_change_percent:
+        prevExpense && prevExpense > 0 ? ((expense - prevExpense) / prevExpense) * 100 : null,
+      is_current: i === months.length - 1,
+    });
+    prevExpense = expense;
+  }
+
+  const growing: CategoryTrend[] = [];
+  const shrinking: CategoryTrend[] = [];
+  if (fullMonths.length >= 2) {
+    const lastFull = fullMonths[fullMonths.length - 1]!;
+    const baseMonths = fullMonths.slice(0, fullMonths.length - 1);
+    const seen = new Set<number>();
+    for (const month of baseMonths) {
+      const [from, to] = mockMonthBounds(month);
+      for (const t of db.transactions) {
+        if (t.type === 'expense' && t.date >= from && t.date <= to) seen.add(t.category_id);
+      }
+    }
+    for (const categoryId of seen) {
+      const cat = db.categories.find((c) => c.id === categoryId);
+      if (!cat) continue;
+      let sum = 0;
+      for (const month of baseMonths) {
+        const [from, to] = mockMonthBounds(month);
+        sum += mockCategorySpend(db, categoryId, from, to);
+      }
+      const baseAvg = Math.floor(sum / baseMonths.length);
+      const [lfFrom, lfTo] = mockMonthBounds(lastFull);
+      const lastMonth = mockCategorySpend(db, categoryId, lfFrom, lfTo);
+      const change = baseAvg > 0 ? ((lastMonth - baseAvg) / baseAvg) * 100 : lastMonth > 0 ? 100 : 0;
+      if (Math.max(baseAvg, lastMonth) < HABITS_TREND_FLOOR) continue;
+      const trend: CategoryTrend = {
+        category_id: categoryId,
+        name: cat.name,
+        icon: cat.icon,
+        color: cat.color,
+        base_avg_minor: baseAvg,
+        last_month_minor: lastMonth,
+        change_percent: change,
+      };
+      if (change >= HABITS_TREND_PERCENT) growing.push(trend);
+      else if (change <= -HABITS_TREND_PERCENT) shrinking.push(trend);
+    }
+    growing.sort((a, b) => b.change_percent - a.change_percent);
+    shrinking.sort((a, b) => a.change_percent - b.change_percent);
+  }
+
+  const unusual: UnusualTx[] = [];
+  {
+    const [curFrom, curTo] = mockMonthBounds(current);
+    const currentTxs = db.transactions
+      .filter((t) => t.type === 'expense' && t.date >= curFrom && t.date <= curTo)
+      .sort((a, b) => b.amount_minor - a.amount_minor)
+      .slice(0, 50);
+    for (const t of currentTxs) {
+      const cat = db.categories.find((c) => c.id === t.category_id);
+      if (!cat) continue;
+      let sum = 0;
+      let cnt = 0;
+      for (const month of fullMonths) {
+        const [from, to] = mockMonthBounds(month);
+        const inPeriod = db.transactions.filter(
+          (x) => x.type === 'expense' && x.category_id === t.category_id && x.date >= from && x.date <= to,
+        );
+        if (inPeriod.length > 0) {
+          sum += Math.floor(inPeriod.reduce((s, x) => s + x.amount_minor, 0) / inPeriod.length);
+          cnt += 1;
+        }
+      }
+      const avg = cnt > 0 ? Math.floor(sum / cnt) : 0;
+      if (avg > 0 && t.amount_minor >= avg * HABITS_UNUSUAL_FACTOR && t.amount_minor >= HABITS_TREND_FLOOR) {
+        unusual.push({
+          transaction_id: t.id,
+          date: t.date,
+          category_name: cat.name,
+          note: t.note,
+          amount_minor: t.amount_minor,
+          amount_rubles: t.amount_minor / 100,
+          usual_avg_minor: avg,
+          reason: `обычно в этой категории ~${Math.floor(avg / 100)} ₽ за операцию`,
+        });
+        if (unusual.length >= 5) break;
+      }
+    }
+  }
+
+  const recurringBuys: RecurringBuy[] = [];
+  if (fullMonths.length >= 3) {
+    const window = fullMonths.slice(fullMonths.length - 3);
+    const [from] = mockMonthBounds(window[0]!);
+    const [, to] = mockMonthBounds(window[window.length - 1]!);
+    const groups = new Map<string, { note: string; category_name: string; count: number; total: number; max: number }>();
+    for (const t of db.transactions) {
+      if (t.type !== 'expense' || t.date < from || t.date > to || t.note.trim() === '') continue;
+      const cat = db.categories.find((c) => c.id === t.category_id);
+      const key = `${t.note.trim().toLowerCase()}|${cat?.name ?? ''}`;
+      const g = groups.get(key) ?? { note: t.note.trim().toLowerCase(), category_name: cat?.name ?? '', count: 0, total: 0, max: 0 };
+      g.count += 1;
+      g.total += t.amount_minor;
+      g.max = Math.max(g.max, t.amount_minor);
+      groups.set(key, g);
+    }
+    for (const g of groups.values()) {
+      if (g.count >= HABITS_RECURRING_MIN_COUNT && g.max <= HABITS_RECURRING_MAX_SINGLE) {
+        recurringBuys.push({
+          note: g.note,
+          category_name: g.category_name,
+          count: g.count,
+          total_minor: g.total,
+          per_month_minor: Math.floor(g.total / window.length),
+        });
+      }
+    }
+    recurringBuys.sort((a, b) => b.total_minor - a.total_minor);
+    recurringBuys.length = Math.min(recurringBuys.length, 8);
+  }
+
+  let budget: BudgetVsActual | null = null;
+  {
+    const totalLimit = db.budgets[current];
+    const [curFrom, curTo] = mockMonthBounds(current);
+    const spent = db.transactions
+      .filter((t) => t.type === 'expense' && t.date >= curFrom && t.date <= curTo)
+      .reduce((s, t) => s + t.amount_minor, 0);
+    const categoriesOver: BudgetVsActual['categories_over'] = [];
+    for (const [key, limit] of Object.entries(db.categoryBudgets)) {
+      const [catId, month] = key.split('|');
+      if (month !== current || limit <= 0) continue;
+      const cat = db.categories.find((c) => c.id === Number(catId));
+      if (!cat) continue;
+      const catSpent = mockCategorySpend(db, Number(catId), curFrom, curTo);
+      if (catSpent > limit) categoriesOver.push({ category_name: cat.name, limit_minor: limit, spent_minor: catSpent });
+    }
+    if (totalLimit !== undefined) {
+      budget = {
+        month: current,
+        total_limit_minor: totalLimit,
+        spent_minor: spent,
+        exceeded: spent > totalLimit,
+        categories_over: categoriesOver,
+      };
+    }
+  }
+
+  const monthTitleMock = (month: string): string => {
+    const names = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+    return `${names[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
+  };
+  const rub = (minor: number): string => `${new Intl.NumberFormat('ru-RU').format(minor / 100)} ₽`;
+
+  const summary: string[] = [];
+  const currentHabit = monthHabits[monthHabits.length - 1]!;
+  const title = monthTitleMock(current);
+  if (currentHabit.expense_change_percent != null) {
+    const prev = monthHabits[monthHabits.length - 2]!;
+    const diff = currentHabit.expense_minor - prev.expense_minor;
+    const sign = diff >= 0 ? '+' : '−';
+    summary.push(`Расходы ${title}: ${rub(currentHabit.expense_minor)} (${sign}${rub(Math.abs(diff))} к прошлому месяцу).`);
+    if (currentHabit.expense_change_percent > HABITS_TREND_PERCENT) {
+      summary.push('Расходы заметно выросли — проверьте, что из этого разовые покупки, а что войдёт в привычку.');
+    } else if (currentHabit.expense_change_percent < -HABITS_TREND_PERCENT) {
+      summary.push('Расходы заметно снизились к прошлому месяцу — хороший темп, посмотрите, что именно сократилось.');
+    }
+  } else {
+    summary.push(`Расходы ${title}: ${rub(currentHabit.expense_minor)} — данных за прошлый месяц для сравнения нет.`);
+  }
+  if (currentHabit.net_minor >= 0) summary.push(`Доходы превышают расходы на ${rub(currentHabit.net_minor)}: столько осталось в месяце.`);
+  else summary.push(`Расходы превысили доходы на ${rub(-currentHabit.net_minor)}: месяц ушёл в минус.`);
+  const topGrow = growing[0];
+  if (topGrow) summary.push(`Категория «${topGrow.name}» выросла на ${Math.round(topGrow.change_percent)}% к среднему за прошлые месяцы (${rub(topGrow.last_month_minor)} вместо ${rub(topGrow.base_avg_minor)}).`);
+  const topShrink = shrinking[0];
+  if (topShrink) summary.push(`Категория «${topShrink.name}» снизилась на ${Math.round(-topShrink.change_percent)}% к среднему (${rub(topShrink.last_month_minor)} вместо ${rub(topShrink.base_avg_minor)}).`);
+  if (budget && budget.total_limit_minor > 0) {
+    summary.push(
+      budget.exceeded
+        ? `Бюджет превышен: потрачено ${rub(budget.spent_minor)} из лимита ${rub(budget.total_limit_minor)}.`
+        : `Бюджет держится: ${rub(budget.spent_minor)} из ${rub(budget.total_limit_minor)} лимита.`,
+    );
+  }
+  if (budget && budget.categories_over.length > 0) {
+    const names = budget.categories_over.map((c) => `«${c.category_name}» (+${rub(c.spent_minor - c.limit_minor)})`).join(', ');
+    summary.push(`Лимиты превышены: ${names}.`);
+  }
+  if (unusual.length > 0) summary.push(`В этом месяце ${unusual.length} необычно крупная трата (или больше) — список ниже.`);
+
+  return {
+    months: monthHabits,
+    growing,
+    shrinking,
+    unusual,
+    recurring_buys: recurringBuys,
+    budget,
+    summary,
+  };
 }
 
 interface RecurringTransactionDto {
@@ -1901,6 +2156,10 @@ export function createMockHandlers(): Record<string, Handler> {
       };
       return result;
     },
+
+    // ---------- Анализ привычек (мок): та же логика, что habits.rs ----------
+
+    habits_report: () => mockHabitsReport(db),
 
     // ---------- Цели накоплений (мок) ----------
 

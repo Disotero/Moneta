@@ -166,6 +166,7 @@ fn main() {
             commands::set_planned_status,
             commands::confirm_planned,
             commands::calendar_range,
+            commands::habits_report,
             commands::scenario_savings,
             commands::scenario_early_repayment,
             commands::scenario_purchase,

@@ -15,6 +15,7 @@ pub mod debts;
 pub mod error;
 pub mod forecast;
 pub mod goals;
+pub mod habits;
 pub mod migrations;
 pub mod planned;
 pub mod recurring;

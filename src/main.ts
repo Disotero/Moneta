@@ -148,7 +148,10 @@ function setPage(name: string): void {
   $$('.nav-item').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.page === name));
   $('.page.active')?.scrollTo(0, 0);
   renderIcons();
-  if (name === 'analytics') void renderAnalytics(analyticsPeriod);
+  if (name === 'analytics') {
+    void renderAnalytics(analyticsPeriod);
+    void import('./habits-view').then((m) => m.renderHabits());
+  }
   if (name === 'budget') void renderBudget();
   if (name === 'calendar') void refreshCalendar();
 }

@@ -434,6 +434,16 @@ pub fn forecast_days(
     with_db(&state, |conn| moneta_core::forecast::forecast(conn, &today, horizon))
 }
 
+// ---------- Анализ привычек ----------
+
+/// Отчёт о финансовых привычках: динамика месяцев, растущие категории,
+/// необычные операции, повторяющиеся траты, бюджет и итог.
+#[tauri::command]
+pub fn habits_report(state: State<'_, AppState>) -> Result<moneta_core::habits::HabitsReport, ErrorPayload> {
+    let today = today_local();
+    with_db(&state, |conn| moneta_core::habits::habits_report(conn, &today))
+}
+
 // ---------- Сценарии финансового моделирования ----------
 
 /// Сценарий накопления к цели.

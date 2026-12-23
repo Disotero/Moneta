@@ -521,6 +521,64 @@ export interface ExpenseChangeResult {
   total_delta_minor: number;
 }
 
+// ---- Анализ привычек ----
+
+export interface MonthHabit {
+  month: string;
+  income_minor: number;
+  expense_minor: number;
+  net_minor: number;
+  expense_change_percent: number | null;
+  is_current: boolean;
+}
+
+export interface CategoryTrend {
+  category_id: number;
+  name: string;
+  icon: string;
+  color: string;
+  base_avg_minor: number;
+  last_month_minor: number;
+  change_percent: number;
+}
+
+export interface UnusualTx {
+  transaction_id: number;
+  date: string;
+  category_name: string;
+  note: string;
+  amount_minor: number;
+  amount_rubles: number;
+  usual_avg_minor: number;
+  reason: string;
+}
+
+export interface RecurringBuy {
+  note: string;
+  category_name: string;
+  count: number;
+  total_minor: number;
+  per_month_minor: number;
+}
+
+export interface BudgetVsActual {
+  month: string;
+  total_limit_minor: number;
+  spent_minor: number;
+  exceeded: boolean;
+  categories_over: { category_name: string; limit_minor: number; spent_minor: number }[];
+}
+
+export interface HabitsReport {
+  months: MonthHabit[];
+  growing: CategoryTrend[];
+  shrinking: CategoryTrend[];
+  unusual: UnusualTx[];
+  recurring_buys: RecurringBuy[];
+  budget: BudgetVsActual | null;
+  summary: string[];
+}
+
 export interface ImportPreview {
   valid_rows: {
     tx_type: TxType;
@@ -749,6 +807,11 @@ export const api = {
   /** Прогноз остатков на горизонт дней. */
   forecastDays(days: number): Promise<Forecast> {
     return call('forecast_days', { days });
+  },
+
+  /** Отчёт о финансовых привычках. */
+  habitsReport(): Promise<HabitsReport> {
+    return call('habits_report');
   },
 
   // Сценарии (читают реальные данные, ничего не пишут)

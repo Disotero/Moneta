@@ -384,7 +384,7 @@ fn build_summary(
     } else {
         lines.push(format!(
             "Расходы превысили доходы на {}: месяц ушёл в минус.",
-            fmt_rub((-current.net_minor))
+            fmt_rub(-current.net_minor)
         ));
     }
 

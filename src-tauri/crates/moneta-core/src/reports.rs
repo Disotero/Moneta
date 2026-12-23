@@ -7,7 +7,7 @@
 //! генерация локальная, без сети. CSV экспортирует те же секции
 //! текстом с разделителем «;».
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use genpdf::Element as _;
 use rusqlite::Connection;
@@ -283,7 +283,8 @@ pub fn export_csv_report(
     Ok(report.months.len())
 }
 
-/// Экспорт отчёта в PDF (локальная генерация, шрифт встроен).
+/// Экспорт отчёта в PDF: локальная генерация, шрифт берётся из системы
+/// (Segoe UI / Arial на Windows, DejaVu / Liberation на Linux).
 pub fn export_pdf_report(
     conn: &Connection,
     path: &Path,
@@ -293,10 +294,16 @@ pub fn export_pdf_report(
 ) -> MonetaResult<()> {
     let report = build_report(conn, from, to, title)?;
 
-    let regular = genpdf::fonts::FontData::new(FONT_REGULAR.to_vec(), None).map_err(pdf_error)?;
-    let bold = genpdf::fonts::FontData::new(FONT_BOLD.to_vec(), None).map_err(pdf_error)?;
-    let italic = genpdf::fonts::FontData::new(FONT_REGULAR.to_vec(), None).map_err(pdf_error)?;
-    let bold_italic = genpdf::fonts::FontData::new(FONT_BOLD.to_vec(), None).map_err(pdf_error)?;
+    let (regular_bytes, bold_bytes) = load_font_bytes().ok_or_else(|| {
+        MonetaError::msg(
+            "Не найден системный шрифт с кириллицей для PDF. \
+             Нужен один из: DejaVu Sans, Arial, Segoe UI, Liberation Sans.",
+        )
+    })?;
+    let regular = genpdf::fonts::FontData::new(regular_bytes.0, None).map_err(pdf_error)?;
+    let bold = genpdf::fonts::FontData::new(bold_bytes.0, None).map_err(pdf_error)?;
+    let italic = genpdf::fonts::FontData::new(regular_bytes.1, None).map_err(pdf_error)?;
+    let bold_italic = genpdf::fonts::FontData::new(bold_bytes.1, None).map_err(pdf_error)?;
     let family = genpdf::fonts::FontFamily {
         regular,
         bold,
@@ -582,8 +589,47 @@ fn month_label(month: &str) -> String {
 }
 
 // Шрифты встроены в бинарник: приложение остаётся офлайн-ориентированным.
-static FONT_REGULAR: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
-static FONT_BOLD: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
+/// Пары (обычный, жирный) системных шрифтов с кириллицей — в порядке
+/// предпочтения. Windows несёт Segoe UI и Arial всегда; на Linux/CI
+/// обычно есть DejaVu или Liberation. Приложение остаётся
+/// офлайн-ориентированным: файл шрифта читается с диска пользователя,
+/// скачивать ничего не нужно.
+fn font_candidates() -> Vec<(String, String)> {
+    let mut list: Vec<(String, String)> = Vec::new();
+    if cfg!(target_os = "windows") {
+        if let Some(windir) = std::env::var_os("SystemRoot") {
+            let fonts = Path::new(&windir).join("Fonts");
+            list.push((
+                fonts.join("segoeui.ttf").to_string_lossy().into_owned(),
+                fonts.join("segoeuib.ttf").to_string_lossy().into_owned(),
+            ));
+            list.push((
+                fonts.join("arial.ttf").to_string_lossy().into_owned(),
+                fonts.join("arialbd.ttf").to_string_lossy().into_owned(),
+            ));
+        }
+    }
+    list.push((
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".to_string(),
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf".to_string(),
+    ));
+    list.push((
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf".to_string(),
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf".to_string(),
+    ));
+    list
+}
+
+/// Ищет первую доступную пару шрифтов и читает их в память.
+/// Возвращает ((обычные байты, копия для курсива), (жирные байты, копия)).
+fn load_font_bytes() -> Option<((Vec<u8>, Vec<u8>), (Vec<u8>, Vec<u8>))> {
+    for (regular, bold) in font_candidates() {
+        if let (Ok(reg), Ok(bold_bytes)) = (std::fs::read(&regular), std::fs::read(&bold)) {
+            return Some(((reg.clone(), reg), (bold_bytes.clone(), bold_bytes)));
+        }
+    }
+    None
+}
 
 #[cfg(test)]
 mod tests {
@@ -712,8 +758,14 @@ mod tests {
     }
 
     /// PDF действительно генерируется: файл начинается с %PDF и не пуст.
+    /// В окружении без системного шрифта с кириллицей тест пропускается —
+    /// на целевой платформе (Windows 10/11) Segoe UI и Arial есть всегда.
     #[test]
     fn pdf_report_renders_document() {
+        if load_font_bytes().is_none() {
+            eprintln!("пропуск: системный шрифт с кириллицей не найден");
+            return;
+        }
         let conn = open_in_memory().unwrap();
         let salary = category(&conn, "Зарплата");
         let food = category(&conn, "Продукты");

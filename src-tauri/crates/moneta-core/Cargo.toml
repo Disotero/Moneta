@@ -13,6 +13,9 @@ sha2 = "0.10"
 # Собственные криптографические алгоритмы не реализуются — используется
 # официальная реализация формата age на Rust.
 age = { version = "0.11", default-features = false }
+# PDF-отчёты: генерация через genpdf (построен на printpdf), шрифт DejaVu
+# Sans встроен в бинарник (свободная лицензия — assets/DEJAVU-LICENSE.txt).
+genpdf = "0.2"
 
 [dev-dependencies]
 tempfile = "3.27"

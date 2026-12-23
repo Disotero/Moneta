@@ -882,6 +882,38 @@ pub fn import_csv_apply(
     })
 }
 
+// ---------- Отчёты ----------
+
+/// Экспорт финансового отчёта (месяц или год) в PDF или CSV.
+/// Возвращает число месяцев в отчёте.
+#[tauri::command]
+pub fn export_report(
+    state: State<'_, AppState>,
+    kind: String,
+    value: String,
+    format: String,
+    path: String,
+) -> Result<usize, ErrorPayload> {
+    let (from, to, title) = moneta_core::reports::period_bounds(&kind, &value)
+        .map_err(ErrorPayload::from)?;
+    with_db(&state, |conn| match format.as_str() {
+        "pdf" => {
+            moneta_core::reports::export_pdf_report(conn, std::path::Path::new(&path), &from, &to, &title)?;
+            Ok(0)
+        }
+        "csv" => moneta_core::reports::export_csv_report(
+            conn,
+            std::path::Path::new(&path),
+            &from,
+            &to,
+            &title,
+        ),
+        other => Err(moneta_core::MonetaError::msg(format!(
+            "Неизвестный формат отчёта: {other}"
+        ))),
+    })
+}
+
 // ---------- Резервное копирование ----------
 
 #[tauri::command]

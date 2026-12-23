@@ -852,6 +852,9 @@ function bindEvents(): void {
   $('#rulesSetting').addEventListener('click', () => {
     import('./dialogs/rules').then((m) => m.rulesDialog());
   });
+  $('#reportsSetting').addEventListener('click', () => {
+    import('./dialogs/reports').then((m) => m.reportsDialog(pickSaveFile));
+  });
 
   // Горячие клавиши (Этап F): N — новая операция, F — поиск по операциям.
   // Не срабатывают в полях ввода и при открытом диалоге.

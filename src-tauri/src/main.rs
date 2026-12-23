@@ -215,6 +215,7 @@ fn main() {
             commands::import_csv_preview,
             commands::import_bank_csv_preview,
             commands::import_csv_apply,
+            commands::export_report,
             commands::backup_database,
             commands::backup_database_encrypted,
             commands::restore_database,

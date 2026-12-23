@@ -19,6 +19,7 @@ pub mod habits;
 pub mod migrations;
 pub mod planned;
 pub mod recurring;
+pub mod reports;
 pub mod rules;
 pub mod scenarios;
 pub mod security;

@@ -2978,6 +2978,9 @@ export function createMockHandlers(): Record<string, Handler> {
     import_csv_apply: () => {
       throw new Error('В браузерном демо импорт недоступен — запустите приложение');
     },
+    export_report: () => {
+      throw new Error('В браузерном демо экспорт отчётов недоступен — запустите приложение');
+    },
     backup_database: () => {
       throw new Error('В браузерном демо резервные копии недоступны — запустите приложение');
     },

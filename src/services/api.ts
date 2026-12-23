@@ -901,6 +901,11 @@ export const api = {
     return call('apply_template', { input });
   },
 
+  /** Экспорт финансового отчёта (месяц/год) в PDF или CSV. */
+  exportReport(kind: 'month' | 'year', value: string, format: 'pdf' | 'csv', path: string): Promise<number> {
+    return call('export_report', { kind, value, format, path });
+  },
+
   // Правила автокатегоризации
   listRules(): Promise<CategorizationRule[]> {
     return call('list_categorization_rules');

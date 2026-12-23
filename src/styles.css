@@ -1251,6 +1251,7 @@ html[data-theme='light'] .modal-backdrop { background: #16202ea6; }
 .history-block { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
 .history-block h3 { font-size: 12px; margin: 0; }
 .history-block .habit-row small { display: block; }
+.reports-dialog { display: flex; flex-direction: column; gap: 10px; }
 
 .search-field input[type='search']::-webkit-search-cancel-button,
 .search-field input[type='search']::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }

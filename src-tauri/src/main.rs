@@ -120,7 +120,7 @@ fn main() {
                     .map_err(|_| -> Box<dyn std::error::Error> {
                         moneta_core::MonetaError::msg("База данных недоступна").into()
                     })?;
-                let today = commands::today_utc();
+                let today = commands::today_local();
                 moneta_core::recurring::materialize_due(&conn, &today)?;
             }
             app.manage(app_state);
@@ -159,6 +159,30 @@ fn main() {
             commands::category_budgets,
             commands::set_category_budget_limit,
             commands::copy_budget_month,
+            commands::list_planned,
+            commands::create_planned,
+            commands::update_planned,
+            commands::delete_planned,
+            commands::set_planned_status,
+            commands::confirm_planned,
+            commands::calendar_range,
+            commands::list_templates,
+            commands::create_template,
+            commands::update_template,
+            commands::delete_template,
+            commands::apply_template,
+            commands::list_categorization_rules,
+            commands::create_categorization_rule,
+            commands::update_categorization_rule,
+            commands::set_categorization_rule_active,
+            commands::delete_categorization_rule,
+            commands::transaction_history,
+            commands::habits_report,
+            commands::scenario_savings,
+            commands::scenario_early_repayment,
+            commands::scenario_purchase,
+            commands::scenario_expense_change,
+            commands::forecast_days,
             commands::list_recurring,
             commands::create_recurring,
             commands::update_recurring,
@@ -191,8 +215,11 @@ fn main() {
             commands::import_csv_preview,
             commands::import_bank_csv_preview,
             commands::import_csv_apply,
+            commands::export_report,
             commands::backup_database,
+            commands::backup_database_encrypted,
             commands::restore_database,
+            commands::restore_database_encrypted,
             commands::app_version,
         ])
         .run(tauri::generate_context!())

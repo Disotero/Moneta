@@ -47,6 +47,7 @@ import {
   loadMore,
   reloadWindow,
 } from './history';
+import { openPlannedDialog, refreshCalendar, setCalendarDays } from './calendar';
 import {
   accountsManagerDialog,
   confirmDialog,
@@ -147,8 +148,12 @@ function setPage(name: string): void {
   $$('.nav-item').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.page === name));
   $('.page.active')?.scrollTo(0, 0);
   renderIcons();
-  if (name === 'analytics') void renderAnalytics(analyticsPeriod);
+  if (name === 'analytics') {
+    void renderAnalytics(analyticsPeriod);
+    void import('./habits-view').then((m) => m.renderHabits());
+  }
   if (name === 'budget') void renderBudget();
+  if (name === 'calendar') void refreshCalendar();
 }
 
 /**
@@ -200,7 +205,7 @@ async function suggestCategoryByNote(): Promise<void> {
     return;
   }
   try {
-    const suggestion = await api.suggestCategory(selectedType, note);
+    const suggestion = await api.suggestCategory(selectedType, note, selectedAccountId);
     if (!suggestion) {
       hint.classList.add('hidden');
       return;
@@ -211,7 +216,11 @@ async function suggestCategoryByNote(): Promise<void> {
     if (!stillCurrent) return;
     selectedCategoryId = suggestion.category_id;
     renderCategoryPicker(selectedType, selectedCategoryId);
-    hint.innerHTML = `<i data-lucide="sparkles"></i> Категория «${escapeHtml(suggestion.category_name)}» выбрана по истории (${suggestion.matches} ${suggestion.matches === 1 ? 'операция' : 'операции'})`;
+    const origin =
+      suggestion.source === 'rule'
+        ? 'по правилу категоризации'
+        : `по истории (${suggestion.matches} ${suggestion.matches === 1 ? 'операция' : 'операции'})`;
+    hint.innerHTML = `<i data-lucide="sparkles"></i> Категория «${escapeHtml(suggestion.category_name)}» выбрана ${origin}`;
     hint.classList.remove('hidden');
     renderIcons();
   } catch {
@@ -225,7 +234,11 @@ function scheduleSuggest(): void {
   suggestTimer = window.setTimeout(() => void suggestCategoryByNote(), 350);
 }
 
-function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
+function openModal(
+  type?: 'expense' | 'income',
+  editing?: Transaction,
+  prefill?: { type: 'expense' | 'income'; category_id: number; account_id: number | null; amount_rubles: string | null; note: string },
+): void {
   // Для новой операции сохраняем последний выбранный тип (доход/расход),
   // а поля формы всегда очищаем — старые значения не должны переноситься.
   selectedType = editing?.type ?? type ?? selectedType;
@@ -235,15 +248,20 @@ function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
   $('#submitTransaction').textContent = editing ? 'Сохранить' : 'Добавить операцию';
   const typeSwitch = $('#transactionForm').querySelector('.type-switch') as HTMLElement | null;
   typeSwitch?.style.setProperty('display', editing ? 'none' : '');
-  ($('#amountInput') as HTMLInputElement).value = editing ? String(editing.amount_rubles) : '';
+  ($('#amountInput') as HTMLInputElement).value = editing
+    ? String(editing.amount_rubles)
+    : prefill?.amount_rubles != null
+      ? prefill.amount_rubles
+      : '';
   ($('#dateInput') as HTMLInputElement).value = editing ? editing.date : todayIso();
-  ($('#noteInput') as HTMLInputElement).value = editing ? editing.note : '';
+  ($('#noteInput') as HTMLInputElement).value = editing ? editing.note : (prefill?.note ?? '');
   // Автокатегории: новая операция начинается без подсказки.
   if (suggestTimer !== null) window.clearTimeout(suggestTimer);
   $('#categoryHint').classList.add('hidden');
   syncTypeSwitch();
-  selectedCategoryId = editing?.category_id ?? null;
+  selectedCategoryId = editing?.category_id ?? prefill?.category_id ?? null;
   selectedCategoryId = renderCategoryPicker(selectedType, selectedCategoryId);
+  if (prefill?.account_id != null && !editing) selectedAccountId = prefill.account_id;
   selectedAccountId = renderAccountPicker(selectedAccountId);
   const backdrop = $('#modalBackdrop');
   backdrop.classList.remove('hidden');
@@ -395,27 +413,23 @@ async function runImport(preview: (path: string) => ReturnType<typeof api.import
   const path = await pickOpenFile(['csv']);
   if (!path) return;
   const previewData = await preview(path);
-  importReportDialog(
-    previewData.valid_rows.length,
-    previewData.errors,
-    previewData.new_categories,
-    previewData.new_accounts ?? [],
-    async () => {
-      try {
-        const result = await api.importCsvApply(previewData);
-        await refreshAll();
-        const extra = [
-          result.created_categories ? `новых категорий: ${result.created_categories}` : '',
-          result.created_accounts ? `новых счетов: ${result.created_accounts}` : '',
-        ]
-          .filter(Boolean)
-          .join(', ');
-        toast(`Импортировано операций: ${result.imported}${extra ? `, ${extra}` : ''}`);
-      } catch (err) {
-        toast(err instanceof Error ? err.message : 'Не удалось импортировать');
-      }
-    },
-  );
+  importReportDialog(previewData, async (selectedRows) => {
+    try {
+      const result = await api.importCsvApply({ ...previewData, valid_rows: selectedRows });
+      await refreshAll();
+      const extra = [
+        result.created_categories ? `новых категорий: ${result.created_categories}` : '',
+        result.created_accounts ? `новых счетов: ${result.created_accounts}` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const skipped = previewData.valid_rows.length - selectedRows.length;
+      const skippedNote = skipped ? ` (пропущено совпадений: ${skipped})` : '';
+      toast(`Импортировано операций: ${result.imported}${skippedNote}${extra ? `, ${extra}` : ''}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Не удалось импортировать');
+    }
+  });
 }
 
 async function importData(): Promise<void> {
@@ -460,6 +474,53 @@ async function restoreData(): Promise<void> {
     toast(`База восстановлена. Страховочная копия: ${preRestore}`);
   } catch (err) {
     toast(err instanceof Error ? err.message : 'Не удалось восстановить базу');
+  }
+}
+
+/** Зашифрованная копия базы: пароль спрашивается и нигде не сохраняется. */
+async function backupEncryptedData(): Promise<void> {
+  try {
+    const password = await promptDialog(
+      'Зашифрованная копия',
+      'Пароль копии',
+      '',
+      {
+        password: true,
+        hint: 'Копия шифруется форматом age (scrypt + ChaCha20-Poly1305). Без пароля восстановить её невозможно — сохраните его отдельно.',
+      },
+    );
+    if (!password) return;
+    const path = await pickSaveFile(['age'], `moneta-backup-${todayIso()}.age`);
+    if (!path) return;
+    await api.backupDatabaseEncrypted(path, password);
+    toast('Зашифрованная копия создана');
+  } catch (err) {
+    toast(err instanceof Error ? err.message : 'Не удалось создать зашифрованную копию');
+  }
+}
+
+/** Восстановление из зашифрованной копии: пароль запрашивается отдельно. */
+async function restoreEncryptedData(): Promise<void> {
+  try {
+    const path = await pickOpenFile(['age']);
+    if (!path) return;
+    const password = await promptDialog(
+      'Восстановление из зашифрованной копии',
+      'Пароль копии',
+      '',
+      { password: true },
+    );
+    if (!password) return;
+    const ok = await confirmDialog(
+      'Текущая база будет заменена данными из копии. Автоматическая страховочная копия текущей базы будет сохранена рядом с ней. Продолжить?',
+      'Восстановить',
+    );
+    if (!ok) return;
+    const preRestore = await api.restoreDatabaseEncrypted(path, password);
+    await refreshAll();
+    toast(`База восстановлена. Страховочная копия: ${preRestore}`);
+  } catch (err) {
+    toast(err instanceof Error ? err.message : 'Не удалось восстановить из зашифрованной копии');
   }
 }
 
@@ -782,8 +843,52 @@ function bindEvents(): void {
   $('#exportData').addEventListener('click', () => void exportData());
   $('#importData').addEventListener('click', () => void importData());
   $('#importBankData').addEventListener('click', () => void importBankData());
+  $('#addPlanned').addEventListener('click', () => void openPlannedDialog());
+  $('#templatesSetting').addEventListener('click', () => {
+    import('./dialogs/templates').then((m) =>
+      m.templatesDialog((prefill) => openModal(prefill.type, undefined, prefill)),
+    );
+  });
+  $('#rulesSetting').addEventListener('click', () => {
+    import('./dialogs/rules').then((m) => m.rulesDialog());
+  });
+  $('#reportsSetting').addEventListener('click', () => {
+    import('./dialogs/reports').then((m) => m.reportsDialog(pickSaveFile));
+  });
+
+  // Горячие клавиши (Этап F): N — новая операция, F — поиск по операциям.
+  // Не срабатывают в полях ввода и при открытом диалоге.
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement;
+    if (target.matches('input, textarea, select')) return;
+    if (dialogOpen() || !$('#modalBackdrop').classList.contains('hidden')) return;
+    const key = e.key.toLowerCase();
+    if (key === 'n' || key === 'т') {
+      e.preventDefault();
+      openModal();
+    } else if (key === 'f' || key === 'а') {
+      e.preventDefault();
+      setPage('transactions');
+      ($('#transactionSearch') as HTMLInputElement).focus();
+    } else if (key === 'c' || key === 'с') {
+      e.preventDefault();
+      setPage('calendar');
+    }
+  });
+  $('#scenariosBtn').addEventListener('click', () => {
+    import('./dialogs/scenarios').then((m) => m.scenariosDialog());
+  });
+  $$('#calendarPeriod button').forEach((b) =>
+    b.addEventListener('click', () => {
+      const raw = (b as HTMLElement).dataset.days;
+      setCalendarDays(raw === 'month' ? 'month' : Number(raw) as 30 | 60 | 90);
+    }),
+  );
   $('#backupData').addEventListener('click', () => void backupData());
   $('#restoreData').addEventListener('click', () => void restoreData());
+  $('#backupEncryptedData').addEventListener('click', () => void backupEncryptedData());
+  $('#restoreEncryptedData').addEventListener('click', () => void restoreEncryptedData());
   $('#updateCheck').addEventListener('click', () => void checkForUpdate({ manual: true }));
   $('#updateInstall').addEventListener('click', () => void installUpdate());
   $('#manageCategories').addEventListener('click', () => manageCategoriesDialog(() => void refreshAll()));

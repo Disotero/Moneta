@@ -29,6 +29,32 @@ import type {
   TxType,
   DebtInput,
   DebtPaymentInput,
+  PlannedOperation,
+  PlannedInput,
+  CalendarEntry,
+  CalendarResult,
+  Forecast,
+  ForecastDay,
+  SavingsScenarioInput,
+  SavingsScenarioResult,
+  EarlyRepaymentInput,
+  EarlyRepaymentResult,
+  RepaymentPlan,
+  PurchaseScenarioInput,
+  PurchaseScenarioResult,
+  ExpenseChangeInput,
+  ExpenseChangeResult,
+  HabitsReport,
+  OperationTemplate,
+  TemplateInput,
+  ApplyTemplateInput,
+  CategorizationRule,
+  RuleInput,
+  MonthHabit,
+  CategoryTrend,
+  UnusualTx,
+  RecurringBuy,
+  BudgetVsActual,
 } from './services/api';
 
 /** Парсит ставку «12.5» в сотые доли процента (мок). */
@@ -123,6 +149,53 @@ interface MockRecurring {
   updated_at: string;
 }
 
+interface MockTemplate {
+  id: number;
+  name: string;
+  type: TxType;
+  category_id: number;
+  account_id: number | null;
+  amount_minor: number | null;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockRule {
+  id: number;
+  match_kind: 'note' | 'account';
+  pattern: string;
+  account_id: number | null;
+  category_id: number;
+  priority: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockHistoryEntry {
+  id: number;
+  transaction_id: number;
+  action: 'created' | 'updated' | 'deleted';
+  snapshot: string;
+  changed_at: string;
+}
+
+interface MockPlanned {
+  id: number;
+  type: TxType;
+  title: string;
+  category_id: number;
+  account_id: number | null;
+  amount_minor: number;
+  due_date: string;
+  note: string;
+  status: 'planned' | 'done' | 'cancelled';
+  transaction_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
 interface MockAccount {
   id: number;
   name: string;
@@ -205,6 +278,10 @@ interface MockDb {
   transfers: MockTransfer[];
   debts: MockDebt[];
   debtPayments: MockDebtPayment[];
+  planned: MockPlanned[];
+  templates: MockTemplate[];
+  rules: MockRule[];
+  txHistory: MockHistoryEntry[];
   budgets: Record<string, number>; // month -> total_limit_minor
   categoryBudgets: Record<string, number>; // "categoryId|month" -> amount
   settings: AppSettings;
@@ -264,6 +341,12 @@ function loadDb(): MockDb {
     // Мок версии до долгов/вкладов (схема v4).
     if (!Array.isArray(db.debts)) db.debts = [];
     if (!Array.isArray(db.debtPayments)) db.debtPayments = [];
+    // Мок версии до запланированных операций (схема v6).
+    if (!Array.isArray(db.planned)) db.planned = [];
+    // Мок версии до шаблонов/правил/истории (схема v7).
+    if (!Array.isArray(db.templates)) db.templates = [];
+    if (!Array.isArray(db.rules)) db.rules = [];
+    if (!Array.isArray(db.txHistory)) db.txHistory = [];
       if (typeof db.pin !== 'string') db.pin = null;
       // Мок версии до счетов: добавляем стартовые счета и относим историю
       // к первому из них — так же, как миграция v3 в настоящей базе.
@@ -295,6 +378,10 @@ function loadDb(): MockDb {
     transactions: [],
     recurring: [],
     goals: [],
+    planned: [],
+    templates: [],
+    rules: [],
+    txHistory: [],
     accounts: defaultAccounts(),
     transfers: [],
     debts: [],
@@ -400,6 +487,657 @@ function recurringDto(db: MockDb, r: MockRecurring): RecurringTransactionDto {
     is_active: r.is_active,
     created_at: r.created_at,
     updated_at: r.updated_at,
+  };
+}
+
+function plannedDto(db: MockDb, p: MockPlanned): PlannedOperation {
+  const cat = db.categories.find((c) => c.id === p.category_id);
+  const account = p.account_id != null ? db.accounts.find((a) => a.id === p.account_id) : undefined;
+  const today = todayIso();
+  const effective =
+    p.status !== 'planned'
+      ? p.status
+      : p.due_date < today
+        ? 'overdue'
+        : p.due_date === today
+          ? 'due'
+          : 'planned';
+  return {
+    id: p.id,
+    type: p.type,
+    title: p.title,
+    category_id: p.category_id,
+    category_name: cat?.name ?? '?',
+    icon: cat?.icon ?? 'ellipsis',
+    color: cat?.color ?? 'green',
+    account_id: p.account_id ?? null,
+    account_name: account?.name ?? null,
+    amount_minor: p.amount_minor,
+    amount_rubles: p.amount_minor / 100,
+    due_date: p.due_date,
+    note: p.note,
+    status: p.status,
+    effective_status: effective as PlannedOperation['effective_status'],
+    transaction_id: p.transaction_id,
+    created_at: p.created_at,
+    updated_at: p.updated_at,
+  };
+}
+
+function templateDto(db: MockDb, t: MockTemplate): OperationTemplate {
+  const cat = db.categories.find((c) => c.id === t.category_id);
+  const account = t.account_id != null ? db.accounts.find((a) => a.id === t.account_id) : undefined;
+  return {
+    id: t.id,
+    name: t.name,
+    type: t.type,
+    category_id: t.category_id,
+    category_name: cat?.name ?? '?',
+    icon: cat?.icon ?? 'ellipsis',
+    color: cat?.color ?? 'green',
+    account_id: t.account_id ?? null,
+    account_name: account?.name ?? null,
+    amount_minor: t.amount_minor,
+    amount_rubles: t.amount_minor != null ? t.amount_minor / 100 : null,
+    note: t.note,
+    created_at: t.created_at,
+    updated_at: t.updated_at,
+  };
+}
+
+function ruleDto(db: MockDb, r: MockRule): CategorizationRule {
+  const cat = db.categories.find((c) => c.id === r.category_id);
+  const account = r.account_id != null ? db.accounts.find((a) => a.id === r.account_id) : undefined;
+  return {
+    id: r.id,
+    match_kind: r.match_kind,
+    pattern: r.pattern,
+    account_id: r.account_id ?? null,
+    account_name: account?.name ?? null,
+    category_id: r.category_id,
+    category_name: cat?.name ?? '?',
+    category_type: cat?.type ?? 'expense',
+    icon: cat?.icon ?? 'ellipsis',
+    color: cat?.color ?? 'green',
+    priority: r.priority,
+    is_active: r.is_active,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  };
+}
+
+function mockRecordHistory(
+  db: MockDb,
+  transactionId: number,
+  action: 'created' | 'updated' | 'deleted',
+  tx: Transaction,
+): void {
+  db.txHistory.push({
+    id: ++db.nextId,
+    transaction_id: transactionId,
+    action,
+    snapshot: JSON.stringify(tx),
+    changed_at: nowIso(),
+  });
+}
+
+function isoOfMock(dt: Date): string {
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${dt.getFullYear()}-${mm}-${dd}`;
+}
+
+function shiftIsoMock(date: string, delta: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  const dt = new Date(y!, (m ?? 1) - 1, d! + delta);
+  return isoOfMock(dt);
+}
+
+function nextMonthPaymentMock(date: string, paymentDay: number): string {
+  const [y, m] = date.split('-').map(Number);
+  let ny = y!;
+  let nm = (m ?? 1) + 1;
+  if (nm > 12) {
+    nm = 1;
+    ny += 1;
+  }
+  const day = Math.min(Math.max(1, paymentDay), daysInMonth(ny, nm));
+  return `${ny}-${String(nm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** Календарь: запланированные + будущие регулярные + платежи долгов + дедлайны целей. */
+function mockCalendar(db: MockDb, from: string, to: string, today: string): CalendarResult {
+  const entries: CalendarEntry[] = [];
+
+  for (const p of db.planned) {
+    if (p.due_date < from || p.due_date > to) continue;
+    const dto = plannedDto(db, p);
+    entries.push({
+      date: p.due_date,
+      kind: p.type,
+      source: 'planned',
+      source_id: p.id,
+      title: p.title || dto.category_name,
+      category_id: p.category_id,
+      amount_minor: p.amount_minor,
+      amount_rubles: p.amount_minor / 100,
+      status: dto.effective_status,
+    });
+  }
+
+  for (const rule of db.recurring) {
+    if (!rule.is_active) continue;
+    let next = rule.next_date;
+    while (next <= today) {
+      next = advanceMockDate(next, rule.frequency, Number(rule.start_date.slice(8, 10)));
+    }
+    for (let i = 0; i < 64 && next <= to; i += 1) {
+      const cat = db.categories.find((c) => c.id === rule.category_id);
+      entries.push({
+        date: next,
+        kind: rule.type,
+        source: 'recurring',
+        source_id: rule.id,
+        title: rule.note || cat?.name || '?',
+        category_id: rule.category_id,
+        amount_minor: rule.amount_minor,
+        amount_rubles: rule.amount_minor / 100,
+        status: 'scheduled',
+      });
+      next = advanceMockDate(next, rule.frequency, Number(rule.start_date.slice(8, 10)));
+    }
+  }
+
+  for (const debt of db.debts) {
+    if (debt.status !== 'active') continue;
+    const kind =
+      debt.kind === 'bank_credit' || debt.kind === 'personal_debt'
+        ? 'expense'
+        : debt.kind === 'receivable'
+          ? 'income'
+          : null;
+    if (!kind || debt.payment_day == null) continue;
+    const lastPayment = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'payment')
+      .map((p) => p.payment_date)
+      .sort()
+      .pop();
+    let date: string = nextPaymentDateMock(lastPayment ?? debt.start_date, debt.payment_day);
+    for (let i = 0; i < 12 && date <= to; i += 1) {
+      const remaining = debtRemaining(db, debt);
+      if (date >= from && remaining > 0) {
+        entries.push({
+          date,
+          kind,
+          source: 'debt',
+          source_id: debt.id,
+          title: `Платёж: ${debt.name}`,
+          category_id: null,
+          amount_minor: debt.payment_minor ?? remaining,
+          amount_rubles: (debt.payment_minor ?? remaining) / 100,
+          status: 'scheduled',
+        });
+      }
+      date = nextMonthPaymentMock(date, debt.payment_day);
+    }
+  }
+
+  for (const goal of db.goals) {
+    if (!goal.deadline || goal.deadline < from || goal.deadline > to) continue;
+    entries.push({
+      date: goal.deadline,
+      kind: 'info',
+      source: 'goal',
+      source_id: goal.id,
+      title: `Дедлайн цели: ${goal.name}`,
+      category_id: null,
+      amount_minor: Math.max(0, goal.target_minor - goal.saved_minor),
+      amount_rubles: Math.max(0, goal.target_minor - goal.saved_minor) / 100,
+      status: 'deadline',
+    });
+  }
+
+  entries.sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind) || a.source.localeCompare(b.source));
+  return { from, to, entries };
+}
+
+function debtRemaining(db: MockDb, debt: MockDebt): number {
+  if (debt.kind === 'deposit') {
+    const topups = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'topup')
+      .reduce((s, p) => s + p.principal_part_minor, 0);
+    const interest = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'interest')
+      .reduce((s, p) => s + p.interest_part_minor, 0);
+    const withdrawn = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'withdrawal')
+      .reduce((s, p) => s + p.withdrawal_part_minor, 0);
+    return Math.max(0, topups + interest - withdrawn);
+  }
+  const paid = db.debtPayments
+    .filter((p) => p.debt_id === debt.id && p.payment_type === 'payment')
+    .reduce((s, p) => s + p.principal_part_minor, 0);
+  return Math.max(0, debt.principal_minor - paid);
+}
+
+function mockAccountBalance(db: MockDb, accountId: number): number {
+  const tx = db.transactions
+    .filter((t) => t.account_id === accountId)
+    .reduce((s, t) => s + (t.type === 'income' ? t.amount_minor : -t.amount_minor), 0);
+  const transfersIn = db.transfers
+    .filter((t) => t.to_account_id === accountId)
+    .reduce((s, t) => s + t.amount_minor, 0);
+  const transfersOut = db.transfers
+    .filter((t) => t.from_account_id === accountId)
+    .reduce((s, t) => s + t.amount_minor, 0);
+  const debtDelta = db.debtPayments
+    .filter((p) => p.account_id === accountId)
+    .reduce((s, p) => s + p.account_delta_minor, 0);
+  return tx + transfersIn - transfersOut + debtDelta;
+}
+
+/** Прогноз остатков (мок): та же логика, что forecast.rs. */
+function mockForecast(db: MockDb, today: string, horizonDays: number): Forecast {
+  const horizon = Math.min(Math.max(1, horizonDays), 365);
+  const to = shiftIsoMock(today, horizon - 1);
+  const startBalance = db.accounts
+    .filter((a) => !a.is_archived)
+    .reduce((s, a) => s + mockAccountBalance(db, a.id), 0);
+
+  interface Event { date: string; kind: TxType; title: string; amount: number }
+  const events: Event[] = [];
+
+  for (const rule of db.recurring) {
+    if (!rule.is_active) continue;
+    let next = rule.next_date;
+    while (next <= today) {
+      next = advanceMockDate(next, rule.frequency, Number(rule.start_date.slice(8, 10)));
+    }
+    const cat = db.categories.find((c) => c.id === rule.category_id);
+    for (let i = 0; i < 64 && next <= to; i += 1) {
+      events.push({
+        date: next,
+        kind: rule.type,
+        title: rule.note || cat?.name || '?',
+        amount: rule.amount_minor,
+      });
+      next = advanceMockDate(next, rule.frequency, Number(rule.start_date.slice(8, 10)));
+    }
+  }
+  for (const p of db.planned) {
+    if (p.status !== 'planned' || p.due_date > to) continue;
+    const cat = db.categories.find((c) => c.id === p.category_id);
+    events.push({
+      date: p.due_date,
+      kind: p.type,
+      title: p.title || cat?.name || '?',
+      amount: p.amount_minor,
+    });
+  }
+  for (const debt of db.debts) {
+    if (debt.status !== 'active') continue;
+    const kind =
+      debt.kind === 'bank_credit' || debt.kind === 'personal_debt'
+        ? 'expense'
+        : debt.kind === 'receivable'
+          ? 'income'
+          : null;
+    if (!kind || debt.payment_day == null) continue;
+    const lastPayment = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'payment')
+      .map((p) => p.payment_date)
+      .sort()
+      .pop();
+    let date: string = nextPaymentDateMock(lastPayment ?? debt.start_date, debt.payment_day);
+    for (let i = 0; i < 12 && date <= to; i += 1) {
+      const remaining = debtRemaining(db, debt);
+      if (remaining > 0) {
+        events.push({
+          date,
+          kind,
+          title: `Платёж: ${debt.name}`,
+          amount: debt.payment_minor ?? remaining,
+        });
+      }
+      date = nextMonthPaymentMock(date, debt.payment_day);
+    }
+  }
+
+  const days: ForecastDay[] = [];
+  let balance = startBalance;
+  let minBalance = Number.MAX_SAFE_INTEGER;
+  let minDate = today;
+  let deficitDate: string | null = null;
+  let totalIncome = 0;
+  let totalExpense = 0;
+  for (let offset = 0; offset < horizon; offset += 1) {
+    const date = shiftIsoMock(today, offset);
+    const dayEvents = events.filter((e) => e.date === date);
+    const income = dayEvents.filter((e) => e.kind === 'income').reduce((s, e) => s + e.amount, 0);
+    const expense = dayEvents.filter((e) => e.kind === 'expense').reduce((s, e) => s + e.amount, 0);
+    balance = balance + income - expense;
+    totalIncome += income;
+    totalExpense += expense;
+    if (balance < minBalance) {
+      minBalance = balance;
+      minDate = date;
+    }
+    if (balance < 0 && deficitDate === null) deficitDate = date;
+    days.push({ date, income_minor: income, expense_minor: expense, end_balance_minor: balance, end_balance_rubles: balance / 100 });
+  }
+
+  const large = events
+    .filter((e) => e.kind === 'expense')
+    .sort((a, b) => b.amount - a.amount || a.date.localeCompare(b.date))
+    .slice(0, 5)
+    .map((e) => ({ date: e.date, title: e.title, amount_minor: e.amount, amount_rubles: e.amount / 100 }));
+
+  return {
+    start_balance_minor: startBalance,
+    start_balance_rubles: startBalance / 100,
+    horizon_days: horizon,
+    days,
+    min_balance_minor: minBalance === Number.MAX_SAFE_INTEGER ? startBalance : minBalance,
+    min_balance_date: minDate,
+    deficit_date: deficitDate,
+    total_income_minor: totalIncome,
+    total_expense_minor: totalExpense,
+    free_after_mandatory_minor: startBalance - totalExpense,
+    free_after_mandatory_rubles: (startBalance - totalExpense) / 100,
+    large_payments: large,
+  };
+}
+
+function daysBetweenIso(a: string, b: string): number {
+  const [ay, am, ad] = a.split('-').map(Number);
+  const [by, bm, bd] = b.split('-').map(Number);
+  return Math.round((Date.UTC(by!, (bm ?? 1) - 1, bd!) - Date.UTC(ay!, (am ?? 1) - 1, ad!)) / 86_400_000);
+}
+
+function simulateRepaymentMock(remaining: number, rateBp: number, payment: number, today: string): RepaymentPlan {
+  let balance = remaining;
+  let totalInterest = 0;
+  let months = 0;
+  while (balance > 0 && months < 360) {
+    const interest = Math.floor((balance * rateBp) / 120_000);
+    totalInterest += interest;
+    const toPrincipal = payment - interest;
+    if (toPrincipal <= 0) {
+      return { months: -1, total_interest_minor: totalInterest, end_date: today };
+    }
+    balance -= toPrincipal;
+    months += 1;
+  }
+  return { months, total_interest_minor: totalInterest, end_date: shiftIsoMock(today, months * 30) };
+}
+
+function averageMonthlySavingsMock(db: MockDb): number {
+  const today = todayIso();
+  const thisMonth = today.slice(0, 7);
+  const prevTotal = Number(thisMonth.slice(0, 4)) * 12 + Number(thisMonth.slice(5, 7)) - 1;
+  let sum = 0;
+  for (let back = 1; back <= 3; back += 1) {
+    const total = prevTotal - back;
+    const year = Math.floor(total / 12);
+    const month = ((total % 12) + 12) % 12 + 1;
+    const from = `${year}-${String(month).padStart(2, '0')}-01`;
+    const to = `${year}-${String(month).padStart(2, '0')}-${daysInMonth(year, month)}`;
+    const inPeriod = db.transactions.filter((t) => t.date >= from && t.date <= to);
+    const net = inPeriod.reduce(
+      (s, t) => s + (t.type === 'income' ? t.amount_minor : -t.amount_minor),
+      0,
+    );
+    sum += net;
+  }
+  return Math.floor(sum / 3);
+}
+
+const HABITS_MONTHS = 6;
+const HABITS_TREND_PERCENT = 30;
+const HABITS_TREND_FLOOR = 100_000;
+const HABITS_UNUSUAL_FACTOR = 3;
+const HABITS_RECURRING_MIN_COUNT = 3;
+const HABITS_RECURRING_MAX_SINGLE = 500_000;
+
+function monthListMock(today: string, count: number): string[] {
+  const year = Number(today.slice(0, 4));
+  const month = Number(today.slice(5, 7));
+  const out: string[] = [];
+  for (let back = count - 1; back >= 0; back -= 1) {
+    const total = year * 12 + (month - 1) - back;
+    const y = Math.floor(total / 12);
+    const m = ((total % 12) + 12) % 12 + 1;
+    out.push(`${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}`);
+  }
+  return out;
+}
+
+function mockMonthBounds(month: string): [string, string] {
+  const year = Number(month.slice(0, 4));
+  const m = Number(month.slice(5, 7));
+  const last = daysInMonth(year, m);
+  return [`${month}-01`, `${month}-${String(last).padStart(2, '0')}`];
+}
+
+function mockCategorySpend(db: MockDb, categoryId: number, from: string, to: string): number {
+  return db.transactions
+    .filter((t) => t.type === 'expense' && t.category_id === categoryId && t.date >= from && t.date <= to)
+    .reduce((s, t) => s + t.amount_minor, 0);
+}
+
+function mockHabitsReport(db: MockDb): HabitsReport {
+  const today = todayIso();
+  const months = monthListMock(today, HABITS_MONTHS);
+  const current = months[months.length - 1]!;
+  const fullMonths = months.slice(0, months.length - 1);
+
+  const monthHabits: MonthHabit[] = [];
+  let prevExpense: number | null = null;
+  for (let i = 0; i < months.length; i += 1) {
+    const month = months[i]!;
+    const [from, to] = mockMonthBounds(month);
+    const inPeriod = db.transactions.filter((t) => t.date >= from && t.date <= to);
+    const income = inPeriod.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount_minor, 0);
+    const expense = inPeriod.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount_minor, 0);
+    monthHabits.push({
+      month,
+      income_minor: income,
+      expense_minor: expense,
+      net_minor: income - expense,
+      expense_change_percent:
+        prevExpense && prevExpense > 0 ? ((expense - prevExpense) / prevExpense) * 100 : null,
+      is_current: i === months.length - 1,
+    });
+    prevExpense = expense;
+  }
+
+  const growing: CategoryTrend[] = [];
+  const shrinking: CategoryTrend[] = [];
+  if (fullMonths.length >= 2) {
+    const lastFull = fullMonths[fullMonths.length - 1]!;
+    const baseMonths = fullMonths.slice(0, fullMonths.length - 1);
+    const seen = new Set<number>();
+    for (const month of baseMonths) {
+      const [from, to] = mockMonthBounds(month);
+      for (const t of db.transactions) {
+        if (t.type === 'expense' && t.date >= from && t.date <= to) seen.add(t.category_id);
+      }
+    }
+    for (const categoryId of seen) {
+      const cat = db.categories.find((c) => c.id === categoryId);
+      if (!cat) continue;
+      let sum = 0;
+      for (const month of baseMonths) {
+        const [from, to] = mockMonthBounds(month);
+        sum += mockCategorySpend(db, categoryId, from, to);
+      }
+      const baseAvg = Math.floor(sum / baseMonths.length);
+      const [lfFrom, lfTo] = mockMonthBounds(lastFull);
+      const lastMonth = mockCategorySpend(db, categoryId, lfFrom, lfTo);
+      const change = baseAvg > 0 ? ((lastMonth - baseAvg) / baseAvg) * 100 : lastMonth > 0 ? 100 : 0;
+      if (Math.max(baseAvg, lastMonth) < HABITS_TREND_FLOOR) continue;
+      const trend: CategoryTrend = {
+        category_id: categoryId,
+        name: cat.name,
+        icon: cat.icon,
+        color: cat.color,
+        base_avg_minor: baseAvg,
+        last_month_minor: lastMonth,
+        change_percent: change,
+      };
+      if (change >= HABITS_TREND_PERCENT) growing.push(trend);
+      else if (change <= -HABITS_TREND_PERCENT) shrinking.push(trend);
+    }
+    growing.sort((a, b) => b.change_percent - a.change_percent);
+    shrinking.sort((a, b) => a.change_percent - b.change_percent);
+  }
+
+  const unusual: UnusualTx[] = [];
+  {
+    const [curFrom, curTo] = mockMonthBounds(current);
+    const currentTxs = db.transactions
+      .filter((t) => t.type === 'expense' && t.date >= curFrom && t.date <= curTo)
+      .sort((a, b) => b.amount_minor - a.amount_minor)
+      .slice(0, 50);
+    for (const t of currentTxs) {
+      const cat = db.categories.find((c) => c.id === t.category_id);
+      if (!cat) continue;
+      let sum = 0;
+      let cnt = 0;
+      for (const month of fullMonths) {
+        const [from, to] = mockMonthBounds(month);
+        const inPeriod = db.transactions.filter(
+          (x) => x.type === 'expense' && x.category_id === t.category_id && x.date >= from && x.date <= to,
+        );
+        if (inPeriod.length > 0) {
+          sum += Math.floor(inPeriod.reduce((s, x) => s + x.amount_minor, 0) / inPeriod.length);
+          cnt += 1;
+        }
+      }
+      const avg = cnt > 0 ? Math.floor(sum / cnt) : 0;
+      if (avg > 0 && t.amount_minor >= avg * HABITS_UNUSUAL_FACTOR && t.amount_minor >= HABITS_TREND_FLOOR) {
+        unusual.push({
+          transaction_id: t.id,
+          date: t.date,
+          category_name: cat.name,
+          note: t.note,
+          amount_minor: t.amount_minor,
+          amount_rubles: t.amount_minor / 100,
+          usual_avg_minor: avg,
+          reason: `обычно в этой категории ~${Math.floor(avg / 100)} ₽ за операцию`,
+        });
+        if (unusual.length >= 5) break;
+      }
+    }
+  }
+
+  const recurringBuys: RecurringBuy[] = [];
+  if (fullMonths.length >= 3) {
+    const window = fullMonths.slice(fullMonths.length - 3);
+    const [from] = mockMonthBounds(window[0]!);
+    const [, to] = mockMonthBounds(window[window.length - 1]!);
+    const groups = new Map<string, { note: string; category_name: string; count: number; total: number; max: number }>();
+    for (const t of db.transactions) {
+      if (t.type !== 'expense' || t.date < from || t.date > to || t.note.trim() === '') continue;
+      const cat = db.categories.find((c) => c.id === t.category_id);
+      const key = `${t.note.trim().toLowerCase()}|${cat?.name ?? ''}`;
+      const g = groups.get(key) ?? { note: t.note.trim().toLowerCase(), category_name: cat?.name ?? '', count: 0, total: 0, max: 0 };
+      g.count += 1;
+      g.total += t.amount_minor;
+      g.max = Math.max(g.max, t.amount_minor);
+      groups.set(key, g);
+    }
+    for (const g of groups.values()) {
+      if (g.count >= HABITS_RECURRING_MIN_COUNT && g.max <= HABITS_RECURRING_MAX_SINGLE) {
+        recurringBuys.push({
+          note: g.note,
+          category_name: g.category_name,
+          count: g.count,
+          total_minor: g.total,
+          per_month_minor: Math.floor(g.total / window.length),
+        });
+      }
+    }
+    recurringBuys.sort((a, b) => b.total_minor - a.total_minor);
+    recurringBuys.length = Math.min(recurringBuys.length, 8);
+  }
+
+  let budget: BudgetVsActual | null = null;
+  {
+    const totalLimit = db.budgets[current];
+    const [curFrom, curTo] = mockMonthBounds(current);
+    const spent = db.transactions
+      .filter((t) => t.type === 'expense' && t.date >= curFrom && t.date <= curTo)
+      .reduce((s, t) => s + t.amount_minor, 0);
+    const categoriesOver: BudgetVsActual['categories_over'] = [];
+    for (const [key, limit] of Object.entries(db.categoryBudgets)) {
+      const [catId, month] = key.split('|');
+      if (month !== current || limit <= 0) continue;
+      const cat = db.categories.find((c) => c.id === Number(catId));
+      if (!cat) continue;
+      const catSpent = mockCategorySpend(db, Number(catId), curFrom, curTo);
+      if (catSpent > limit) categoriesOver.push({ category_name: cat.name, limit_minor: limit, spent_minor: catSpent });
+    }
+    if (totalLimit !== undefined) {
+      budget = {
+        month: current,
+        total_limit_minor: totalLimit,
+        spent_minor: spent,
+        exceeded: spent > totalLimit,
+        categories_over: categoriesOver,
+      };
+    }
+  }
+
+  const monthTitleMock = (month: string): string => {
+    const names = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
+    return `${names[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`;
+  };
+  const rub = (minor: number): string => `${new Intl.NumberFormat('ru-RU').format(minor / 100)} ₽`;
+
+  const summary: string[] = [];
+  const currentHabit = monthHabits[monthHabits.length - 1]!;
+  const title = monthTitleMock(current);
+  if (currentHabit.expense_change_percent != null) {
+    const prev = monthHabits[monthHabits.length - 2]!;
+    const diff = currentHabit.expense_minor - prev.expense_minor;
+    const sign = diff >= 0 ? '+' : '−';
+    summary.push(`Расходы ${title}: ${rub(currentHabit.expense_minor)} (${sign}${rub(Math.abs(diff))} к прошлому месяцу).`);
+    if (currentHabit.expense_change_percent > HABITS_TREND_PERCENT) {
+      summary.push('Расходы заметно выросли — проверьте, что из этого разовые покупки, а что войдёт в привычку.');
+    } else if (currentHabit.expense_change_percent < -HABITS_TREND_PERCENT) {
+      summary.push('Расходы заметно снизились к прошлому месяцу — хороший темп, посмотрите, что именно сократилось.');
+    }
+  } else {
+    summary.push(`Расходы ${title}: ${rub(currentHabit.expense_minor)} — данных за прошлый месяц для сравнения нет.`);
+  }
+  if (currentHabit.net_minor >= 0) summary.push(`Доходы превышают расходы на ${rub(currentHabit.net_minor)}: столько осталось в месяце.`);
+  else summary.push(`Расходы превысили доходы на ${rub(-currentHabit.net_minor)}: месяц ушёл в минус.`);
+  const topGrow = growing[0];
+  if (topGrow) summary.push(`Категория «${topGrow.name}» выросла на ${Math.round(topGrow.change_percent)}% к среднему за прошлые месяцы (${rub(topGrow.last_month_minor)} вместо ${rub(topGrow.base_avg_minor)}).`);
+  const topShrink = shrinking[0];
+  if (topShrink) summary.push(`Категория «${topShrink.name}» снизилась на ${Math.round(-topShrink.change_percent)}% к среднему (${rub(topShrink.last_month_minor)} вместо ${rub(topShrink.base_avg_minor)}).`);
+  if (budget && budget.total_limit_minor > 0) {
+    summary.push(
+      budget.exceeded
+        ? `Бюджет превышен: потрачено ${rub(budget.spent_minor)} из лимита ${rub(budget.total_limit_minor)}.`
+        : `Бюджет держится: ${rub(budget.spent_minor)} из ${rub(budget.total_limit_minor)} лимита.`,
+    );
+  }
+  if (budget && budget.categories_over.length > 0) {
+    const names = budget.categories_over.map((c) => `«${c.category_name}» (+${rub(c.spent_minor - c.limit_minor)})`).join(', ');
+    summary.push(`Лимиты превышены: ${names}.`);
+  }
+  if (unusual.length > 0) summary.push(`В этом месяце ${unusual.length} необычно крупная трата (или больше) — список ниже.`);
+
+  return {
+    months: monthHabits,
+    growing,
+    shrinking,
+    unusual,
+    recurring_buys: recurringBuys,
+    budget,
+    summary,
   };
 }
 
@@ -993,6 +1731,7 @@ export function createMockHandlers(): Record<string, Handler> {
         updated_at: nowIso(),
       };
       db.transactions.push(created);
+      mockRecordHistory(db, created.id, 'created', txDto(db, created));
       saveDb(db);
       return txDto(db, created);
     },
@@ -1000,6 +1739,7 @@ export function createMockHandlers(): Record<string, Handler> {
     update_transaction: ({ id, input }) => {
       const t = db.transactions.find((x) => x.id === id);
       if (!t) throw new Error('Операция не найдена');
+      const before = txDto(db, t);
       const inp = input as { type: TxType; category_id: number; amount_rubles: string; date: string; note: string; account_id?: number | null };
       const amount = minorFromRubles(inp.amount_rubles);
       const cat = db.categories.find((c) => c.id === inp.category_id);
@@ -1015,11 +1755,14 @@ export function createMockHandlers(): Record<string, Handler> {
         note: inp.note.trim(),
         updated_at: nowIso(),
       });
+      mockRecordHistory(db, t.id, 'updated', before);
       saveDb(db);
       return txDto(db, t);
     },
 
     delete_transaction: ({ id }) => {
+      const removed = db.transactions.find((t) => t.id === id);
+      if (removed) mockRecordHistory(db, Number(id), 'deleted', txDto(db, removed));
       const before = db.transactions.length;
       db.transactions = db.transactions.filter((t) => t.id !== id);
       saveDb(db);
@@ -1274,6 +2017,419 @@ export function createMockHandlers(): Record<string, Handler> {
       return created;
     },
 
+    // ---------- Шаблоны, правила, история изменений (мок, схема v7) ----------
+
+    list_templates: () => db.templates.map((t) => templateDto(db, t)),
+
+    create_template: ({ input }) => {
+      const inp = input as TemplateInput;
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип шаблона не совпадает с типом категории');
+      const name = (inp.name ?? '').trim();
+      if (!name || name.length > 60) throw new Error('Имя шаблона — от 1 до 60 символов');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
+      const amount =
+        inp.amount_rubles && inp.amount_rubles.trim() !== ''
+          ? minorFromRubles(inp.amount_rubles)
+          : null;
+      const created: MockTemplate = {
+        id: ++db.nextId,
+        name,
+        type: inp.type,
+        category_id: inp.category_id,
+        account_id: account.id,
+        amount_minor: amount,
+        note: (inp.note ?? '').trim(),
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.templates.push(created);
+      saveDb(db);
+      return templateDto(db, created);
+    },
+
+    update_template: ({ id, input }) => {
+      const t = db.templates.find((x) => x.id === id);
+      if (!t) throw new Error('Шаблон не найден');
+      const inp = input as TemplateInput;
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип шаблона не совпадает с типом категории');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
+      t.name = (inp.name ?? '').trim();
+      t.type = inp.type;
+      t.category_id = inp.category_id;
+      t.account_id = account.id;
+      t.amount_minor = inp.amount_rubles && inp.amount_rubles.trim() !== '' ? minorFromRubles(inp.amount_rubles) : null;
+      t.note = (inp.note ?? '').trim();
+      t.updated_at = nowIso();
+      saveDb(db);
+      return templateDto(db, t);
+    },
+
+    delete_template: ({ id }) => {
+      const before = db.templates.length;
+      db.templates = db.templates.filter((t) => t.id !== id);
+      saveDb(db);
+      return db.templates.length < before;
+    },
+
+    apply_template: ({ input }) => {
+      const inp = input as ApplyTemplateInput;
+      const t = db.templates.find((x) => x.id === inp.template_id);
+      if (!t) throw new Error('Шаблон не найден');
+      const amountMinor = inp.amount_rubles && inp.amount_rubles.trim() !== ''
+        ? minorFromRubles(inp.amount_rubles)
+        : t.amount_minor;
+      if (amountMinor == null) {
+        throw new Error('У шаблона нет фиксированной суммы — укажите сумму при применении');
+      }
+      const account = resolveMockAccount(db, t.account_id);
+      const created: MockTransaction = {
+        id: ++db.nextId,
+        type: t.type,
+        category_id: t.category_id,
+        account_id: account.id,
+        amount_minor: amountMinor,
+        date: inp.date || todayIso(),
+        note: t.note,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.transactions.push(created);
+      mockRecordHistory(db, created.id, 'created', txDto(db, created));
+      saveDb(db);
+      return txDto(db, created);
+    },
+
+    list_categorization_rules: () => db.rules.map((r) => ruleDto(db, r)),
+
+    create_categorization_rule: ({ input }) => {
+      const inp = input as RuleInput;
+      if (inp.match_kind !== 'note' && inp.match_kind !== 'account') {
+        throw new Error('Правило сопоставляется по комментариям или по счёту');
+      }
+      if (inp.match_kind === 'account' && inp.account_id == null) {
+        throw new Error('Для правила по счёту выберите счёт');
+      }
+      const pattern = (inp.pattern ?? '').trim();
+      if (inp.match_kind === 'note' && (!pattern || pattern.length > 60)) {
+        throw new Error('Подстрока комментария — от 1 до 60 символов');
+      }
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      const account = inp.account_id != null ? resolveMockAccount(db, inp.account_id) : null;
+      const created: MockRule = {
+        id: ++db.nextId,
+        match_kind: inp.match_kind,
+        pattern,
+        account_id: account?.id ?? null,
+        category_id: inp.category_id,
+        priority: inp.priority ?? 0,
+        is_active: true,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.rules.push(created);
+      saveDb(db);
+      return ruleDto(db, created);
+    },
+
+    update_categorization_rule: ({ id, input }) => {
+      const r = db.rules.find((x) => x.id === id);
+      if (!r) throw new Error('Правило не найдено');
+      const inp = input as RuleInput;
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      r.match_kind = inp.match_kind;
+      r.pattern = (inp.pattern ?? '').trim();
+      r.account_id = inp.account_id ?? null;
+      r.category_id = inp.category_id;
+      r.priority = inp.priority ?? 0;
+      r.updated_at = nowIso();
+      saveDb(db);
+      return ruleDto(db, r);
+    },
+
+    set_categorization_rule_active: ({ id, active }) => {
+      const r = db.rules.find((x) => x.id === id);
+      if (!r) throw new Error('Правило не найдено');
+      r.is_active = Boolean(active);
+      r.updated_at = nowIso();
+      saveDb(db);
+      return ruleDto(db, r);
+    },
+
+    delete_categorization_rule: ({ id }) => {
+      const before = db.rules.length;
+      db.rules = db.rules.filter((r) => r.id !== id);
+      saveDb(db);
+      return db.rules.length < before;
+    },
+
+    transaction_history: ({ transactionId }) => {
+      const id = Number(transactionId);
+      return db.txHistory
+        .filter((h) => h.transaction_id === id)
+        .sort((a, b) => b.id - a.id)
+        .slice(0, 50)
+        .map((h) => ({ ...h }));
+    },
+
+    // ---------- Запланированные операции и календарь (мок) ----------
+
+    list_planned: () => db.planned.map((p) => plannedDto(db, p)),
+
+    create_planned: ({ input }) => {
+      const inp = input as PlannedInput;
+      const amount = minorFromRubles(inp.amount_rubles);
+      if (amount <= 0) throw new Error('Сумма должна быть больше нуля');
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.due_date)) throw new Error('Некорректная дата');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
+      const created: MockPlanned = {
+        id: ++db.nextId,
+        type: inp.type,
+        title: (inp.title ?? '').trim(),
+        category_id: inp.category_id,
+        account_id: account.id,
+        amount_minor: amount,
+        due_date: inp.due_date,
+        note: (inp.note ?? '').trim(),
+        status: 'planned',
+        transaction_id: null,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.planned.push(created);
+      saveDb(db);
+      return plannedDto(db, created);
+    },
+
+    update_planned: ({ id, input }) => {
+      const planned = db.planned.find((p) => p.id === id);
+      if (!planned) throw new Error('Запланированная операция не найдена');
+      if (planned.status !== 'planned') throw new Error('Выполненную или отменённую запись нельзя изменить');
+      const inp = input as PlannedInput;
+      const amount = minorFromRubles(inp.amount_rubles);
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
+      planned.type = inp.type;
+      planned.title = (inp.title ?? '').trim();
+      planned.category_id = inp.category_id;
+      planned.account_id = account.id;
+      planned.amount_minor = amount;
+      planned.due_date = inp.due_date;
+      planned.note = (inp.note ?? '').trim();
+      planned.transaction_id = null;
+      planned.updated_at = nowIso();
+      saveDb(db);
+      return plannedDto(db, planned);
+    },
+
+    delete_planned: ({ id }) => {
+      const planned = db.planned.find((p) => p.id === id);
+      if (!planned) return false;
+      if (planned.status === 'done') {
+        throw new Error('Выполненная запись удаляется вместе со своей операцией в истории операций');
+      }
+      db.planned = db.planned.filter((p) => p.id !== id);
+      saveDb(db);
+      return true;
+    },
+
+    set_planned_status: ({ id, status }) => {
+      const planned = db.planned.find((p) => p.id === id);
+      if (!planned) throw new Error('Запланированная операция не найдена');
+      if (status !== 'planned' && status !== 'cancelled') {
+        throw new Error('Доступны только статусы «ожидается» и «отменено»');
+      }
+      if (planned.status === 'done') throw new Error('Выполненную запись нельзя отменить');
+      planned.status = status;
+      planned.updated_at = nowIso();
+      saveDb(db);
+      return plannedDto(db, planned);
+    },
+
+    confirm_planned: ({ id }) => {
+      const today = todayIso();
+      const planned = db.planned.find((p) => p.id === id);
+      if (!planned) throw new Error('Запланированная операция не найдена');
+      if (planned.status !== 'planned') {
+        throw new Error('Подтвердить можно только запись со статусом «ожидается»');
+      }
+      const account = resolveMockAccount(db, planned.account_id);
+      const note = planned.note
+        ? planned.title
+          ? `${planned.title} — ${planned.note}`
+          : planned.note
+        : planned.title;
+      const tx: MockTransaction = {
+        id: ++db.nextId,
+        type: planned.type,
+        category_id: planned.category_id,
+        account_id: account.id,
+        amount_minor: planned.amount_minor,
+        date: today,
+        note,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.transactions.push(tx);
+      planned.status = 'done';
+      planned.transaction_id = tx.id;
+      planned.updated_at = nowIso();
+      saveDb(db);
+      return plannedDto(db, planned);
+    },
+
+    calendar_range: ({ dateFrom, dateTo }) => {
+      const today = todayIso();
+      return mockCalendar(db, String(dateFrom), String(dateTo), today);
+    },
+
+    forecast_days: ({ days }) => {
+      const today = todayIso();
+      return mockForecast(db, today, Number(days ?? 30));
+    },
+
+    // ---------- Сценарии (мок): те же формулы, что scenarios.rs ----------
+
+    scenario_savings: ({ input }) => {
+      const inp = input as SavingsScenarioInput;
+      const goal = minorFromRubles(inp.goal_amount_rubles);
+      const initial = minorFromRubles(inp.initial_amount_rubles);
+      const monthly = minorFromRubles(inp.monthly_deposit_rubles);
+      if (goal <= 0) throw new Error('Цель должна быть больше нуля');
+      if (initial >= goal) throw new Error('Начальная сумма уже не меньше цели: сценарий не нужен');
+      const months = monthly > 0 ? Math.ceil((goal - initial) / monthly) : 0;
+      const today = todayIso();
+      const reach = shiftIsoMock(today, months * 30);
+      let required: number | null = null;
+      let shortBy: number | null = null;
+      if (inp.deadline) {
+        const daysLeft = Math.max(0, daysBetweenIso(today, inp.deadline));
+        const monthsLeft = Math.max(1, Math.ceil(daysLeft / 30));
+        required = Math.ceil((goal - initial) / monthsLeft);
+        shortBy = Math.max(0, goal - (initial + monthly * monthsLeft));
+      }
+      const result: SavingsScenarioResult = {
+        goal_minor: goal,
+        initial_minor: initial,
+        monthly_minor: monthly,
+        months_needed: months,
+        reach_date: reach,
+        required_monthly_minor: required,
+        short_by_minor: shortBy,
+      };
+      return result;
+    },
+
+    scenario_early_repayment: ({ input }) => {
+      const inp = input as EarlyRepaymentInput;
+      const extra = minorFromRubles(inp.extra_payment_rubles);
+      const debt = db.debts.find((d) => d.id === inp.debt_id);
+      if (!debt) throw new Error('Запись не найдена');
+      if (debt.kind !== 'bank_credit' && debt.kind !== 'personal_debt') {
+        throw new Error('Досрочное погашение моделируется для кредита или личного долга');
+      }
+      if (debt.status !== 'active') throw new Error('Запись уже завершена или в архиве');
+      const remaining = debtRemaining(db, debt);
+      if (remaining <= 0) throw new Error('Долг уже погашен');
+      const payment = debt.payment_minor ?? Math.floor(remaining / 12);
+      const today = todayIso();
+      const baseline = simulateRepaymentMock(remaining, debt.annual_rate_bp, payment, today);
+      const withExtra = simulateRepaymentMock(remaining, debt.annual_rate_bp, payment + extra, today);
+      const failed = baseline.months < 0 || withExtra.months < 0;
+      const result: EarlyRepaymentResult = {
+        debt_name: debt.name,
+        remaining_minor: remaining,
+        annual_rate_percent: debt.annual_rate_bp / 100,
+        payment_minor: payment,
+        extra_minor: extra,
+        baseline,
+        with_extra: withExtra,
+        interest_saved_minor: failed ? 0 : baseline.total_interest_minor - withExtra.total_interest_minor,
+        months_saved: failed ? 0 : baseline.months - withExtra.months,
+        warning: baseline.months < 0
+          ? 'Обязательного платежа не хватает даже на проценты: долг не погасится. Увеличьте платёж в карточке записи.'
+          : null,
+      };
+      return result;
+    },
+
+    scenario_purchase: ({ input }) => {
+      const inp = input as PurchaseScenarioInput;
+      const price = minorFromRubles(inp.price_rubles);
+      const target = minorFromRubles(inp.target_savings_rubles);
+      const monthly = minorFromRubles(inp.monthly_deposit_rubles);
+      if (price <= 0) throw new Error('Стоимость должна быть больше нуля');
+      const today = todayIso();
+      if (inp.date <= today) throw new Error('Дата покупки должна быть в будущем');
+      const monthsLeft = Math.max(1, Math.ceil(daysBetweenIso(today, inp.date) / 30));
+      const saved = monthly * monthsLeft;
+      const actual = averageMonthlySavingsMock(db);
+      const result: PurchaseScenarioResult = {
+        price_minor: price,
+        target_minor: target,
+        monthly_minor: monthly,
+        purchase_date: inp.date,
+        months_left: monthsLeft,
+        saved_by_date_minor: saved,
+        short_by_minor: Math.max(0, target - saved),
+        required_monthly_minor: Math.ceil(target / monthsLeft),
+        actual_monthly_savings_minor: actual,
+        feasible: target - saved <= 0,
+      };
+      return result;
+    },
+
+    scenario_expense_change: ({ input }) => {
+      const inp = input as ExpenseChangeInput;
+      if (inp.change_percent === 0 || inp.change_percent < -100 || inp.change_percent > 500) {
+        throw new Error('Изменение задаётся в процентах от −100 до 500 и не равно нулю');
+      }
+      if (inp.months < 1 || inp.months > 24) throw new Error('Горизонт оценки — от 1 до 24 месяцев');
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      const today = todayIso();
+      const thisMonth = today.slice(0, 7);
+      const prevTotal = Number(thisMonth.slice(0, 4)) * 12 + Number(thisMonth.slice(5, 7)) - 1;
+      let sum = 0;
+      for (let back = 1; back <= 3; back += 1) {
+        const total = prevTotal - back;
+        const year = Math.floor(total / 12);
+        const month = ((total % 12) + 12) % 12 + 1;
+        const from = `${year}-${String(month).padStart(2, '0')}-01`;
+        const to = `${year}-${String(month).padStart(2, '0')}-${daysInMonth(year, month)}`;
+        const inPeriod = db.transactions.filter(
+          (t) => t.type === 'expense' && t.category_id === cat.id && t.date >= from && t.date <= to,
+        );
+        sum += inPeriod.reduce((s, t) => s + t.amount_minor, 0);
+      }
+      const avg = Math.floor(sum / 3);
+      const delta = Math.floor((avg * inp.change_percent) / 100);
+      const result: ExpenseChangeResult = {
+        category_name: cat.name,
+        icon: cat.icon,
+        color: cat.color,
+        category_avg_monthly_minor: avg,
+        new_monthly_minor: avg + delta,
+        monthly_delta_minor: delta,
+        total_delta_minor: delta * inp.months,
+      };
+      return result;
+    },
+
+    // ---------- Анализ привычек (мок): та же логика, что habits.rs ----------
+
+    habits_report: () => mockHabitsReport(db),
+
     // ---------- Цели накоплений (мок) ----------
 
     list_goals: () => db.goals.map(goalDto),
@@ -1352,8 +2508,38 @@ export function createMockHandlers(): Record<string, Handler> {
 
     // ---------- Автокатегории (мок, П-18) ----------
 
-    suggest_category: ({ txType, note }) => {
+    suggest_category: ({ txType, note, accountId }) => {
       const type = String(txType) as TxType;
+      // Сначала правила пользователя (схема v7): приоритет выше истории.
+      for (const rule of db.rules) {
+        if (!rule.is_active) continue;
+        const cat = db.categories.find((c) => c.id === rule.category_id);
+        if (!cat || cat.type !== type) continue;
+        if (rule.match_kind === 'note') {
+          const pattern = rule.pattern.trim().toLowerCase();
+          const needle0 = String(note ?? '').trim().toLowerCase();
+          if (pattern && needle0 && needle0.includes(pattern)) {
+            return {
+              category_id: cat.id,
+              category_name: cat.name,
+              icon: cat.icon,
+              color: cat.color,
+              matches: 1,
+              source: 'rule',
+            };
+          }
+        }
+        if (rule.match_kind === 'account' && rule.account_id != null && rule.account_id === Number(accountId)) {
+          return {
+            category_id: cat.id,
+            category_name: cat.name,
+            icon: cat.icon,
+            color: cat.color,
+            matches: 1,
+            source: 'rule',
+          };
+        }
+      }
       const needle = String(note ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
       if (!needle) return null;
       const counts = new Map<number, number>();
@@ -1374,6 +2560,7 @@ export function createMockHandlers(): Record<string, Handler> {
         icon: cat.icon,
         color: cat.color,
         matches,
+        source: 'history',
       };
     },
 
@@ -1791,10 +2978,19 @@ export function createMockHandlers(): Record<string, Handler> {
     import_csv_apply: () => {
       throw new Error('В браузерном демо импорт недоступен — запустите приложение');
     },
+    export_report: () => {
+      throw new Error('В браузерном демо экспорт отчётов недоступен — запустите приложение');
+    },
     backup_database: () => {
       throw new Error('В браузерном демо резервные копии недоступны — запустите приложение');
     },
+    backup_database_encrypted: () => {
+      throw new Error('В браузерном демо резервные копии недоступны — запустите приложение');
+    },
     restore_database: () => {
+      throw new Error('В браузерном демо восстановление недоступно — запустите приложение');
+    },
+    restore_database_encrypted: () => {
       throw new Error('В браузерном демо восстановление недоступно — запустите приложение');
     },
   };

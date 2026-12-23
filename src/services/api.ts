@@ -355,6 +355,297 @@ export interface BudgetCopyResult {
   category_limits_copied: number;
 }
 
+// ---- Запланированные операции и календарь ----
+
+/** Производный статус запланированной операции для интерфейса. */
+export type PlannedStatus = 'planned' | 'due' | 'overdue' | 'done' | 'cancelled';
+
+export interface PlannedOperation {
+  id: number;
+  type: TxType;
+  title: string;
+  category_id: number;
+  category_name: string;
+  icon: string;
+  color: string;
+  account_id: number | null;
+  account_name: string | null;
+  amount_minor: number;
+  amount_rubles: number;
+  due_date: string;
+  note: string;
+  /** planned | done | cancelled (в базе). */
+  status: 'planned' | 'done' | 'cancelled';
+  /** planned | due | overdue | done | cancelled (для интерфейса). */
+  effective_status: PlannedStatus;
+  transaction_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlannedInput {
+  type: TxType;
+  title: string;
+  category_id: number;
+  amount_rubles: string;
+  account_id?: number | null;
+  due_date: string;
+  note?: string;
+}
+
+export interface CalendarEntry {
+  date: string;
+  kind: 'income' | 'expense' | 'info';
+  source: 'planned' | 'recurring' | 'debt' | 'goal';
+  source_id: number;
+  title: string;
+  category_id: number | null;
+  amount_minor: number;
+  amount_rubles: number;
+  status: string;
+}
+
+export interface CalendarResult {
+  from: string;
+  to: string;
+  entries: CalendarEntry[];
+}
+
+export interface ForecastDay {
+  date: string;
+  income_minor: number;
+  expense_minor: number;
+  end_balance_minor: number;
+  end_balance_rubles: number;
+}
+
+export interface LargePayment {
+  date: string;
+  title: string;
+  amount_minor: number;
+  amount_rubles: number;
+}
+
+export interface Forecast {
+  start_balance_minor: number;
+  start_balance_rubles: number;
+  horizon_days: number;
+  days: ForecastDay[];
+  min_balance_minor: number;
+  min_balance_date: string;
+  deficit_date: string | null;
+  total_income_minor: number;
+  total_expense_minor: number;
+  free_after_mandatory_minor: number;
+  free_after_mandatory_rubles: number;
+  large_payments: LargePayment[];
+}
+
+
+// ---- Сценарии финансового моделирования ----
+
+export interface SavingsScenarioInput {
+  goal_amount_rubles: string;
+  initial_amount_rubles: string;
+  monthly_deposit_rubles: string;
+  deadline?: string | null;
+}
+
+export interface SavingsScenarioResult {
+  goal_minor: number;
+  initial_minor: number;
+  monthly_minor: number;
+  months_needed: number;
+  reach_date: string;
+  required_monthly_minor: number | null;
+  short_by_minor: number | null;
+}
+
+export interface RepaymentPlan {
+  months: number;
+  total_interest_minor: number;
+  end_date: string;
+}
+
+export interface EarlyRepaymentInput {
+  debt_id: number;
+  extra_payment_rubles: string;
+}
+
+export interface EarlyRepaymentResult {
+  debt_name: string;
+  remaining_minor: number;
+  annual_rate_percent: number;
+  payment_minor: number;
+  extra_minor: number;
+  baseline: RepaymentPlan;
+  with_extra: RepaymentPlan;
+  interest_saved_minor: number;
+  months_saved: number;
+  warning: string | null;
+}
+
+export interface PurchaseScenarioInput {
+  price_rubles: string;
+  target_savings_rubles: string;
+  date: string;
+  monthly_deposit_rubles: string;
+}
+
+export interface PurchaseScenarioResult {
+  price_minor: number;
+  target_minor: number;
+  monthly_minor: number;
+  purchase_date: string;
+  months_left: number;
+  saved_by_date_minor: number;
+  short_by_minor: number;
+  required_monthly_minor: number;
+  actual_monthly_savings_minor: number;
+  feasible: boolean;
+}
+
+export interface ExpenseChangeInput {
+  category_id: number;
+  change_percent: number;
+  months: number;
+}
+
+export interface ExpenseChangeResult {
+  category_name: string;
+  icon: string;
+  color: string;
+  category_avg_monthly_minor: number;
+  new_monthly_minor: number;
+  monthly_delta_minor: number;
+  total_delta_minor: number;
+}
+
+// ---- Анализ привычек ----
+
+export interface MonthHabit {
+  month: string;
+  income_minor: number;
+  expense_minor: number;
+  net_minor: number;
+  expense_change_percent: number | null;
+  is_current: boolean;
+}
+
+export interface CategoryTrend {
+  category_id: number;
+  name: string;
+  icon: string;
+  color: string;
+  base_avg_minor: number;
+  last_month_minor: number;
+  change_percent: number;
+}
+
+export interface UnusualTx {
+  transaction_id: number;
+  date: string;
+  category_name: string;
+  note: string;
+  amount_minor: number;
+  amount_rubles: number;
+  usual_avg_minor: number;
+  reason: string;
+}
+
+export interface RecurringBuy {
+  note: string;
+  category_name: string;
+  count: number;
+  total_minor: number;
+  per_month_minor: number;
+}
+
+export interface BudgetVsActual {
+  month: string;
+  total_limit_minor: number;
+  spent_minor: number;
+  exceeded: boolean;
+  categories_over: { category_name: string; limit_minor: number; spent_minor: number }[];
+}
+
+export interface HabitsReport {
+  months: MonthHabit[];
+  growing: CategoryTrend[];
+  shrinking: CategoryTrend[];
+  unusual: UnusualTx[];
+  recurring_buys: RecurringBuy[];
+  budget: BudgetVsActual | null;
+  summary: string[];
+}
+
+// ---- Шаблоны, правила автокатегоризации, история изменений ----
+
+export interface OperationTemplate {
+  id: number;
+  name: string;
+  type: TxType;
+  category_id: number;
+  category_name: string;
+  icon: string;
+  color: string;
+  account_id: number | null;
+  account_name: string | null;
+  amount_minor: number | null;
+  amount_rubles: number | null;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TemplateInput {
+  name: string;
+  type: TxType;
+  category_id: number;
+  account_id?: number | null;
+  amount_rubles?: string | null;
+  note?: string;
+}
+
+export interface ApplyTemplateInput {
+  template_id: number;
+  date?: string | null;
+  amount_rubles?: string | null;
+}
+
+export interface CategorizationRule {
+  id: number;
+  match_kind: 'note' | 'account';
+  pattern: string;
+  account_id: number | null;
+  account_name: string | null;
+  category_id: number;
+  category_name: string;
+  category_type: TxType;
+  icon: string;
+  color: string;
+  priority: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RuleInput {
+  match_kind: 'note' | 'account';
+  pattern?: string;
+  account_id?: number | null;
+  category_id: number;
+  priority?: number;
+}
+
+export interface TransactionHistoryEntry {
+  id: number;
+  transaction_id: number;
+  action: 'created' | 'updated' | 'deleted';
+  snapshot: string;
+  changed_at: string;
+}
+
 export interface ImportPreview {
   valid_rows: {
     tx_type: TxType;
@@ -365,6 +656,12 @@ export interface ImportPreview {
     note: string;
     /** Счёт операции из CSV; null/undefined — счёт по умолчанию. */
     account?: string | null;
+    /** Совпадение с базой: new | duplicate | possible; undefined — new. */
+    status?: string | null;
+    /** id существующей операции, с которой совпала строка. */
+    duplicate_of?: number | null;
+    /** Пояснение совпадения для отчёта импорта. */
+    match_info?: string | null;
   }[];
   errors: { line: number; message: string }[];
   new_categories: { name: string; type: TxType }[];
@@ -387,6 +684,8 @@ export interface DeleteCheck {
 // ---- Автокатегории ----
 
 export interface CategorySuggestion {
+  /** Откуда подсказка: rule (правило) | history (история операций). */
+  source?: string;
   category_id: number;
   category_name: string;
   icon: string;
@@ -475,8 +774,8 @@ export const api = {
     return call('delete_transaction', { id });
   },
   /** Автокатегории: подсказка категории по истории заметок (П-18). */
-  suggestCategory(txType: TxType, note: string): Promise<CategorySuggestion | null> {
-    return call('suggest_category', { txType, note });
+  suggestCategory(txType: TxType, note: string, accountId?: number | null): Promise<CategorySuggestion | null> {
+    return call('suggest_category', { txType, note, accountId: accountId ?? null });
   },
 
   // Категории
@@ -548,6 +847,99 @@ export const api = {
   },
   applyRecurringNow(): Promise<number> {
     return call('apply_recurring_now');
+  },
+
+  // Запланированные операции и календарь
+  listPlanned(): Promise<PlannedOperation[]> {
+    return call('list_planned');
+  },
+  createPlanned(input: PlannedInput): Promise<PlannedOperation> {
+    return call('create_planned', { input });
+  },
+  updatePlanned(id: number, input: PlannedInput): Promise<PlannedOperation> {
+    return call('update_planned', { id, input });
+  },
+  deletePlanned(id: number): Promise<boolean> {
+    return call('delete_planned', { id });
+  },
+  setPlannedStatus(id: number, status: 'planned' | 'cancelled'): Promise<PlannedOperation> {
+    return call('set_planned_status', { id, status });
+  },
+  /** Подтверждение: создаёт фактическую операцию с датой сегодня. */
+  confirmPlanned(id: number): Promise<PlannedOperation> {
+    return call('confirm_planned', { id });
+  },
+  /** Финансовый календарь за период. */
+  calendarRange(dateFrom: string, dateTo: string): Promise<CalendarResult> {
+    return call('calendar_range', { dateFrom, dateTo });
+  },
+  /** Прогноз остатков на горизонт дней. */
+  forecastDays(days: number): Promise<Forecast> {
+    return call('forecast_days', { days });
+  },
+
+  /** Отчёт о финансовых привычках. */
+  habitsReport(): Promise<HabitsReport> {
+    return call('habits_report');
+  },
+
+  // Шаблоны операций
+  listTemplates(): Promise<OperationTemplate[]> {
+    return call('list_templates');
+  },
+  createTemplate(input: TemplateInput): Promise<OperationTemplate> {
+    return call('create_template', { input });
+  },
+  updateTemplate(id: number, input: TemplateInput): Promise<OperationTemplate> {
+    return call('update_template', { id, input });
+  },
+  deleteTemplate(id: number): Promise<boolean> {
+    return call('delete_template', { id });
+  },
+  /** Применение шаблона: создаёт фактическую операцию. */
+  applyTemplate(input: ApplyTemplateInput): Promise<Transaction> {
+    return call('apply_template', { input });
+  },
+
+  /** Экспорт финансового отчёта (месяц/год) в PDF или CSV. */
+  exportReport(kind: 'month' | 'year', value: string, format: 'pdf' | 'csv', path: string): Promise<number> {
+    return call('export_report', { kind, value, format, path });
+  },
+
+  // Правила автокатегоризации
+  listRules(): Promise<CategorizationRule[]> {
+    return call('list_categorization_rules');
+  },
+  createRule(input: RuleInput): Promise<CategorizationRule> {
+    return call('create_categorization_rule', { input });
+  },
+  updateRule(id: number, input: RuleInput): Promise<CategorizationRule> {
+    return call('update_categorization_rule', { id, input });
+  },
+  setRuleActive(id: number, active: boolean): Promise<CategorizationRule> {
+    return call('set_categorization_rule_active', { id, active });
+  },
+  deleteRule(id: number): Promise<boolean> {
+    return call('delete_categorization_rule', { id });
+  },
+
+  /** Журнал изменений операции (снимки «как было»). */
+  transactionHistory(transactionId: number): Promise<TransactionHistoryEntry[]> {
+    return call('transaction_history', { transactionId });
+  },
+
+  // Сценарии (читают реальные данные, ничего не пишут)
+  scenarioSavings(input: SavingsScenarioInput): Promise<SavingsScenarioResult> {
+    return call('scenario_savings', { input });
+  },
+  scenarioEarlyRepayment(input: EarlyRepaymentInput): Promise<EarlyRepaymentResult> {
+    return call('scenario_early_repayment', { input });
+  },
+  scenarioPurchase(input: PurchaseScenarioInput): Promise<PurchaseScenarioResult> {
+    return call('scenario_purchase', { input });
+  },
+  scenarioExpenseChange(input: ExpenseChangeInput): Promise<ExpenseChangeResult> {
+    return call('scenario_expense_change', { input });
   },
 
   // Цели накоплений
@@ -646,8 +1038,16 @@ export const api = {
   backupDatabase(path: string): Promise<void> {
     return call('backup_database', { path });
   },
+  /** Зашифрованная копия с паролем (age): без пароля не читается. */
+  backupDatabaseEncrypted(path: string, password: string): Promise<void> {
+    return call('backup_database_encrypted', { path, password });
+  },
   restoreDatabase(path: string): Promise<string> {
     return call('restore_database', { path });
+  },
+  /** Восстановление из зашифрованной копии по паролю. */
+  restoreDatabaseEncrypted(path: string, password: string): Promise<string> {
+    return call('restore_database_encrypted', { path, password });
   },
 
   // Прочее

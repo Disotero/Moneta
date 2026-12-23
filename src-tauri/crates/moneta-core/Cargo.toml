@@ -9,6 +9,13 @@ rusqlite = { version = "0.44", default-features = false, features = ["bundled", 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+# Шифрование резервных копий паролем: формат age (scrypt + ChaCha20-Poly1305).
+# Собственные криптографические алгоритмы не реализуются — используется
+# официальная реализация формата age на Rust.
+age = { version = "0.11", default-features = false }
+# PDF-отчёты: генерация через genpdf (построен на printpdf), шрифт DejaVu
+# Sans встроен в бинарник (свободная лицензия — assets/DEJAVU-LICENSE.txt).
+genpdf = "0.2"
 
 [dev-dependencies]
 tempfile = "3.27"

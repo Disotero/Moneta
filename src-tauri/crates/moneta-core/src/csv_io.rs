@@ -61,6 +61,16 @@ pub struct ValidRowDto {
     /// Поле опционально: старые CSV без счёта читаются как раньше.
     #[serde(default)]
     pub account: Option<String>,
+    /// Совпадение с существующими данными: "new" | "duplicate" | "possible".
+    /// None трактуется как "new" (совместимость со старыми превью).
+    #[serde(default)]
+    pub status: Option<String>,
+    /// id существующей операции, с которой совпала строка.
+    #[serde(default)]
+    pub duplicate_of: Option<i64>,
+    /// Пояснение совпадения для отчёта импорта.
+    #[serde(default)]
+    pub match_info: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -256,6 +266,9 @@ pub fn preview_import(conn: &Connection, path: &Path) -> MonetaResult<ImportPrev
                     date: row.date.clone(),
                     note: row.note.clone(),
                     account: row.account,
+                    status: None,
+                    duplicate_of: None,
+                    match_info: None,
                 });
             }
             Err(err) => errors.push(RowError {
@@ -270,6 +283,8 @@ pub fn preview_import(conn: &Connection, path: &Path) -> MonetaResult<ImportPrev
             "Файл не содержит строк с операциями. Ожидается формат: date;type;category;amount;note",
         ));
     }
+
+    let valid_rows = mark_duplicates(conn, valid_rows)?;
 
     Ok(ImportPreview {
         valid_rows,
@@ -874,6 +889,9 @@ pub fn preview_bank_import(conn: &Connection, path: &Path) -> MonetaResult<Impor
                     // В выписке банка счёт не указывается — импорт на счёт
                     // по умолчанию.
                     account: None,
+                    status: None,
+                    duplicate_of: None,
+                    match_info: None,
                 });
             }
             Err(message) => errors.push(RowError {
@@ -901,6 +919,171 @@ pub fn preview_bank_import(conn: &Connection, path: &Path) -> MonetaResult<Impor
         new_categories,
         new_accounts: Vec::new(),
     })
+}
+
+// ---------- Распознавание дубликатов при импорте ----------
+
+/// Отклонение даты для «возможного» совпадения, дней.
+const POSSIBLE_MATCH_WINDOW_DAYS: i64 = 3;
+
+/// Статус совпадения строки импорта с существующими данными.
+const STATUS_NEW: &str = "new";
+const STATUS_DUPLICATE: &str = "duplicate";
+const STATUS_POSSIBLE: &str = "possible";
+
+/// Помечает строки превью совпадениями с уже существующими операциями.
+///
+/// Сравниваются дата, сумма, тип, счёт и назначение (нормализованное:
+/// без лишних пробелов, без учёта регистра). Совпадения двух уровней:
+/// - «duplicate» — точное совпадение со строкой базы или с другой строкой
+///   этого же файла (той же датой, суммой, счётом и назначением);
+/// - «possible» — та же сумма, тип и счёт в пределах ±3 дней, либо та же
+///   дата и сумма, но с другим назначением.
+///
+/// Функция ничего не удаляет и не изменяет: решение по каждой строке
+/// остаётся за пользователем в отчёте импорта (галочки в превью).
+fn mark_duplicates(
+    conn: &Connection,
+    mut rows: Vec<ValidRowDto>,
+) -> MonetaResult<Vec<ValidRowDto>> {
+    let default_account = crate::accounts::default_account_id(conn)?;
+    let mut account_ids: HashMap<String, i64> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, name FROM accounts")?;
+        let mapped = stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in mapped {
+            let (id, name) = row?;
+            account_ids.insert(name.to_lowercase(), id);
+        }
+    }
+
+    for index in 0..rows.len() {
+        let found = {
+            let row = &rows[index];
+            if row.status.is_some() {
+                continue;
+            }
+
+            // Повтор той же строки внутри самого файла: та же дата, сумма,
+            // тип, счёт и назначение, что у одной из предыдущих строк.
+            let inner: Option<String> = rows[..index]
+                .iter()
+                .find(|other| {
+                    other.tx_type == row.tx_type
+                        && other.amount_minor == row.amount_minor
+                        && other.date == row.date
+                        && other.note == row.note
+                        && other.account == row.account
+                })
+                .map(|_| "точно такая же строка уже есть в этом файле".to_string());
+
+            // Счёт, на который строка попадёт при записи: совпадения ищем
+            // только на нём. Если счёт ещё не существует (создаётся при
+            // импорте) — существующих операций на нём быть не может.
+            let account_id = match &row.account {
+                Some(name) => account_ids.get(&name.trim().to_lowercase()).copied(),
+                None => Some(default_account),
+            };
+
+            if let Some(info) = inner {
+                (Some(STATUS_DUPLICATE), None, Some(info))
+            } else if let Some(account_id) = account_id {
+                let note_key = row.note.trim().to_lowercase();
+
+                // Точный дубликат операции в базе.
+                let exact: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM transactions \
+                         WHERE transaction_date = ?1 AND amount_minor = ?2 AND type = ?3 \
+                         AND account_id = ?4 AND lower(trim(note)) = ?5 \
+                         ORDER BY id LIMIT 1",
+                        params![
+                            row.date,
+                            row.amount_minor,
+                            row.tx_type,
+                            account_id,
+                            note_key
+                        ],
+                        |r| r.get(0),
+                    )
+                    .map(Some)
+                    .or_else(|err| match err {
+                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                        other => Err(other),
+                    })?;
+
+                if let Some(id) = exact {
+                    (
+                        Some(STATUS_DUPLICATE),
+                        Some(id),
+                        Some("совпадает с уже записанной операцией".to_string()),
+                    )
+                } else {
+                    // Возможное совпадение: та же сумма, тип и счёт в
+                    // пределах ±3 дней; или та же дата и сумма с другим
+                    // назначением. Ближайшая по дате — первая.
+                    let start = crate::analytics::date_from_epoch(
+                        crate::analytics::days_from_epoch(&row.date)? - POSSIBLE_MATCH_WINDOW_DAYS,
+                    );
+                    let end = crate::analytics::date_from_epoch(
+                        crate::analytics::days_from_epoch(&row.date)? + POSSIBLE_MATCH_WINDOW_DAYS,
+                    );
+                    let possible: Option<(i64, String)> = conn
+                        .query_row(
+                            "SELECT id, transaction_date FROM transactions \
+                             WHERE amount_minor = ?1 AND type = ?2 AND account_id = ?3 \
+                             AND transaction_date BETWEEN ?4 AND ?5 \
+                             AND NOT (transaction_date = ?6 AND lower(trim(note)) = ?7) \
+                             ORDER BY abs(julianday(transaction_date) - julianday(?6)), id \
+                             LIMIT 1",
+                            params![
+                                row.amount_minor,
+                                row.tx_type,
+                                account_id,
+                                start,
+                                end,
+                                row.date,
+                                note_key
+                            ],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .map(Some)
+                        .or_else(|err| match err {
+                            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                            other => Err(other),
+                        })?;
+                    match possible {
+                        Some((id, date)) => (
+                            Some(STATUS_POSSIBLE),
+                            Some(id),
+                            Some(format!(
+                                "похоже на операцию от {} на ту же сумму",
+                                format_date_human(&date)
+                            )),
+                        ),
+                        None => (Some(STATUS_NEW), None, None),
+                    }
+                }
+            } else {
+                (Some(STATUS_NEW), None, None)
+            }
+        };
+        rows[index].status = found.0.map(str::to_string);
+        rows[index].duplicate_of = found.1;
+        rows[index].match_info = found.2;
+    }
+    Ok(rows)
+}
+
+/// Дата «13.12.2026» для пояснений в отчёте импорта.
+fn format_date_human(iso: &str) -> String {
+    if iso.len() >= 10 {
+        format!("{}.{}.{}", &iso[8..10], &iso[5..7], &iso[0..4])
+    } else {
+        iso.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -1482,5 +1665,121 @@ mod tests {
         assert_eq!(parse_bank_date("05/12/2026"), Some("2026-12-05".into()));
         assert_eq!(parse_bank_date("32.12.2026"), None);
         assert_eq!(parse_bank_date(""), None);
+    }
+
+    // ---------- Распознавание дубликатов при импорте ----------
+
+    /// Повторный импорт того же файла: строки помечаются точными
+    /// дубликатами, но ничего не удаляется и не меняется; пользователь
+    /// решает сам.
+    #[test]
+    fn reimport_marks_exact_duplicates() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let csv = "date;type;category;amount;note\n2026-12-05;expense;Продукты;1200;хлеб\n2026-12-06;income;Зарплата;50000;аванс\n";
+        let path = write_csv(&dir, "once.csv", csv);
+        let first = preview_import(&conn, &path).unwrap();
+        assert_eq!(first.valid_rows[0].status.as_deref(), Some("new"));
+        assert_eq!(first.valid_rows[0].duplicate_of, None);
+        apply_import(
+            &conn,
+            &first.valid_rows,
+            &first.new_categories,
+            &first.new_accounts,
+        )
+        .unwrap();
+
+        // Второй раз: обе строки — точные дубликаты с id существующих операций.
+        let second = preview_import(&conn, &path).unwrap();
+        for row in &second.valid_rows {
+            assert_eq!(
+                row.status.as_deref(),
+                Some("duplicate"),
+                "строка {:?}",
+                row.note
+            );
+            assert!(row.duplicate_of.is_some());
+            assert!(row.match_info.as_deref().unwrap().contains("совпадает"));
+        }
+        // База не изменилась самим превью.
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+
+        // Пользователь снял дубликаты — импортировать нечего, но применение
+        // пустого списка корректно отклоняется.
+        assert!(apply_import(&conn, &[], &second.new_categories, &second.new_accounts).is_err());
+    }
+
+    /// Повтор той же строки внутри одного файла — тоже дубликат.
+    #[test]
+    fn in_file_duplicate_row_is_marked() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let csv = "date;type;category;amount;note\n2026-12-05;expense;Продукты;100;кофе\n2026-12-05;expense;Продукты;100;кофе\n";
+        let path = write_csv(&dir, "twice.csv", csv);
+        let preview = preview_import(&conn, &path).unwrap();
+        assert_eq!(preview.valid_rows[0].status.as_deref(), Some("new"));
+        assert_eq!(preview.valid_rows[1].status.as_deref(), Some("duplicate"));
+        assert_eq!(preview.valid_rows[1].duplicate_of, None);
+        assert!(preview.valid_rows[1]
+            .match_info
+            .as_deref()
+            .unwrap()
+            .contains("в этом файле"));
+    }
+
+    /// Та же сумма и счёт в пределах ±3 дней, но другое назначение —
+    /// «возможное» совпадение, а не точный дубликат.
+    #[test]
+    fn near_date_same_amount_is_possible_match() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let csv = "date;type;category;amount;note\n2026-12-05;expense;Продукты;900;бензин\n";
+        let path = write_csv(&dir, "first.csv", csv);
+        let first = preview_import(&conn, &path).unwrap();
+        apply_import(
+            &conn,
+            &first.valid_rows,
+            &first.new_categories,
+            &first.new_accounts,
+        )
+        .unwrap();
+
+        let csv2 = "date;type;category;amount;note\n2026-12-07;expense;Транспорт;900;метро\n";
+        let path2 = write_csv(&dir, "second.csv", csv2);
+        let second = preview_import(&conn, &path2).unwrap();
+        let row = &second.valid_rows[0];
+        assert_eq!(row.status.as_deref(), Some("possible"));
+        assert!(row.duplicate_of.is_some());
+        assert!(row.match_info.as_deref().unwrap().contains("05.12.2026"));
+
+        // За пределами окна ±3 дней совпадения нет.
+        let csv3 = "date;type;category;amount;note\n2026-12-20;expense;Продукты;900;молоко\n";
+        let path3 = write_csv(&dir, "third.csv", csv3);
+        let third = preview_import(&conn, &path3).unwrap();
+        assert_eq!(third.valid_rows[0].status.as_deref(), Some("new"));
+    }
+
+    /// Счёт, которого ещё нет (создаётся при импорте), не даёт ложных
+    /// совпадений — на нём нет операций.
+    #[test]
+    fn unknown_account_has_no_duplicates() {
+        let conn = open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let csv = "date;type;category;amount;note;account\n2026-12-05;expense;Продукты;500;кофе;Копилка\n2026-12-05;expense;Продукты;500;кофе;Копилка\n";
+        let path = write_csv(&dir, "newacc.csv", csv);
+        let preview = preview_import(&conn, &path).unwrap();
+        // Счёт «Копилка» ещё не существует: совпадений с базой быть не может.
+        // Повтор той же строки внутри файла по-прежнему распознаётся.
+        assert_eq!(preview.valid_rows[0].status.as_deref(), Some("new"));
+        assert_eq!(preview.valid_rows[1].status.as_deref(), Some("duplicate"));
+        assert_eq!(preview.valid_rows[1].duplicate_of, None);
+        assert!(preview.valid_rows[1]
+            .match_info
+            .as_deref()
+            .unwrap()
+            .contains("в этом файле"));
     }
 }

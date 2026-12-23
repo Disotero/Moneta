@@ -30,13 +30,21 @@ where
     f(&guard).map_err(ErrorPayload::from)
 }
 
-/// Сегодняшняя дата UTC в YYYY-MM-DD (для повторяющихся операций).
-pub fn today_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    moneta_core::analytics::date_from_epoch((secs / 86_400) as i64)
+/// Сегодняшняя дата в локальном часовом поясе пользователя (YYYY-MM-DD).
+///
+/// Календарные даты регулярных платежей, закрытия долгов и прогнозов не
+/// должны зависеть от UTC: восточнее UTC+0 «сегодня» наступает в полночь
+/// по местному времени, а не в 00:00 UTC — иначе списание за новую дату
+/// появлялось бы в первые часы утра (для МСК — после 03:00). Часовой пояс
+/// и переходы на летнее/зимнее время обрабатывает chrono.
+///
+/// Сама логика расписаний живёт в moneta-core и работает со строками
+/// YYYY-MM-DD; здесь вычисляется только «сегодня».
+pub fn today_local() -> String {
+    chrono::Local::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 // ---------- Операции ----------
@@ -113,9 +121,10 @@ pub fn suggest_category(
     state: State<'_, AppState>,
     tx_type: String,
     note: String,
+    account_id: Option<i64>,
 ) -> Result<Option<moneta_core::transactions::CategorySuggestion>, ErrorPayload> {
     with_db(&state, |conn| {
-        moneta_core::transactions::suggest_category(conn, &tx_type, &note)
+        moneta_core::transactions::suggest_category(conn, &tx_type, &note, account_id)
     })
 }
 
@@ -347,6 +356,232 @@ pub fn set_category_budget_limit(
     })
 }
 
+// ---------- Запланированные операции и календарь ----------
+
+/// Все запланированные операции (для управления в календаре).
+#[tauri::command]
+pub fn list_planned(
+    state: State<'_, AppState>,
+) -> Result<Vec<moneta_core::planned::PlannedOperation>, ErrorPayload> {
+    let today = today_local();
+    with_db(&state, |conn| moneta_core::planned::list(conn, &today))
+}
+
+#[tauri::command]
+pub fn create_planned(
+    state: State<'_, AppState>,
+    input: moneta_core::planned::PlannedInput,
+) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::planned::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_planned(
+    state: State<'_, AppState>,
+    id: i64,
+    input: moneta_core::planned::PlannedInput,
+) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::planned::update(conn, id, &input))
+}
+
+#[tauri::command]
+pub fn delete_planned(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::planned::delete(conn, id))
+}
+
+/// Смена статуса вручную: «ожидается» ↔ «отменено». Выполнение — только
+/// через confirm_planned, оно создаёт фактическую операцию.
+#[tauri::command]
+pub fn set_planned_status(
+    state: State<'_, AppState>,
+    id: i64,
+    status: String,
+) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::planned::set_status(conn, id, &status))
+}
+
+/// Подтверждение запланированной операции: создаёт фактическую операцию
+/// с локальной датой «сегодня» и помечает запись выполненной.
+#[tauri::command]
+pub fn confirm_planned(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
+    let today = today_local();
+    with_db(&state, |conn| moneta_core::planned::confirm(conn, id, &today))
+}
+
+/// Финансовый календарь за период [from, to].
+#[tauri::command]
+pub fn calendar_range(
+    state: State<'_, AppState>,
+    date_from: String,
+    date_to: String,
+) -> Result<moneta_core::calendar::CalendarResult, ErrorPayload> {
+    let today = today_local();
+    with_db(&state, |conn| {
+        moneta_core::calendar::build(conn, &date_from, &date_to, &today)
+    })
+}
+
+/// Прогноз остатков на горизонт дней (1..=365).
+#[tauri::command]
+pub fn forecast_days(
+    state: State<'_, AppState>,
+    days: Option<i64>,
+) -> Result<moneta_core::forecast::Forecast, ErrorPayload> {
+    let today = today_local();
+    let horizon = days.unwrap_or(30).clamp(1, 365);
+    with_db(&state, |conn| moneta_core::forecast::forecast(conn, &today, horizon))
+}
+
+// ---------- Шаблоны операций ----------
+
+#[tauri::command]
+pub fn list_templates(
+    state: State<'_, AppState>,
+) -> Result<Vec<moneta_core::templates::OperationTemplate>, ErrorPayload> {
+    with_db(&state, moneta_core::templates::list)
+}
+
+#[tauri::command]
+pub fn create_template(
+    state: State<'_, AppState>,
+    input: moneta_core::templates::TemplateInput,
+) -> Result<moneta_core::templates::OperationTemplate, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::templates::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_template(
+    state: State<'_, AppState>,
+    id: i64,
+    input: moneta_core::templates::TemplateInput,
+) -> Result<moneta_core::templates::OperationTemplate, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::templates::update(conn, id, &input))
+}
+
+#[tauri::command]
+pub fn delete_template(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::templates::delete(conn, id))
+}
+
+/// Применение шаблона: создаёт фактическую операцию на выбранную дату.
+#[tauri::command]
+pub fn apply_template(
+    state: State<'_, AppState>,
+    input: moneta_core::templates::ApplyTemplateInput,
+) -> Result<moneta_core::transactions::Transaction, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::templates::apply(conn, &input))
+}
+
+// ---------- Правила автокатегоризации ----------
+
+#[tauri::command]
+pub fn list_categorization_rules(
+    state: State<'_, AppState>,
+) -> Result<Vec<moneta_core::rules::CategorizationRule>, ErrorPayload> {
+    with_db(&state, moneta_core::rules::list)
+}
+
+#[tauri::command]
+pub fn create_categorization_rule(
+    state: State<'_, AppState>,
+    input: moneta_core::rules::RuleInput,
+) -> Result<moneta_core::rules::CategorizationRule, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_categorization_rule(
+    state: State<'_, AppState>,
+    id: i64,
+    input: moneta_core::rules::RuleInput,
+) -> Result<moneta_core::rules::CategorizationRule, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::update(conn, id, &input))
+}
+
+#[tauri::command]
+pub fn set_categorization_rule_active(
+    state: State<'_, AppState>,
+    id: i64,
+    active: bool,
+) -> Result<moneta_core::rules::CategorizationRule, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::set_active(conn, id, active))
+}
+
+#[tauri::command]
+pub fn delete_categorization_rule(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::delete(conn, id))
+}
+
+// ---------- История изменений операций ----------
+
+/// Журнал изменений операции (снимки «как было»).
+#[tauri::command]
+pub fn transaction_history(
+    state: State<'_, AppState>,
+    transaction_id: i64,
+) -> Result<Vec<moneta_core::rules::TransactionHistoryEntry>, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::list_history(conn, transaction_id))
+}
+
+// ---------- Анализ привычек ----------
+
+/// Отчёт о финансовых привычках: динамика месяцев, растущие категории,
+/// необычные операции, повторяющиеся траты, бюджет и итог.
+#[tauri::command]
+pub fn habits_report(state: State<'_, AppState>) -> Result<moneta_core::habits::HabitsReport, ErrorPayload> {
+    let today = today_local();
+    with_db(&state, |conn| moneta_core::habits::habits_report(conn, &today))
+}
+
+// ---------- Сценарии финансового моделирования ----------
+
+/// Сценарий накопления к цели.
+#[tauri::command]
+pub fn scenario_savings(
+    input: moneta_core::scenarios::SavingsScenarioInput,
+) -> Result<moneta_core::scenarios::SavingsScenarioResult, ErrorPayload> {
+    moneta_core::scenarios::savings_scenario(&input).map_err(ErrorPayload::from)
+}
+
+/// Сценарий досрочного погашения кредита или личного долга.
+#[tauri::command]
+pub fn scenario_early_repayment(
+    state: State<'_, AppState>,
+    input: moneta_core::scenarios::EarlyRepaymentInput,
+) -> Result<moneta_core::scenarios::EarlyRepaymentResult, ErrorPayload> {
+    with_db(&state, |conn| {
+        moneta_core::scenarios::early_repayment_scenario(conn, &input)
+    })
+}
+
+/// Сценарий планирования крупной покупки.
+#[tauri::command]
+pub fn scenario_purchase(
+    state: State<'_, AppState>,
+    input: moneta_core::scenarios::PurchaseScenarioInput,
+) -> Result<moneta_core::scenarios::PurchaseScenarioResult, ErrorPayload> {
+    with_db(&state, |conn| {
+        moneta_core::scenarios::purchase_scenario(conn, &input)
+    })
+}
+
+/// Сценарий изменения расходов по категории.
+#[tauri::command]
+pub fn scenario_expense_change(
+    state: State<'_, AppState>,
+    input: moneta_core::scenarios::ExpenseChangeInput,
+) -> Result<moneta_core::scenarios::ExpenseChangeResult, ErrorPayload> {
+    with_db(&state, |conn| {
+        moneta_core::scenarios::expense_change_scenario(conn, &input)
+    })
+}
+
 // ---------- Повторяющиеся операции ----------
 
 #[tauri::command]
@@ -370,7 +605,7 @@ pub fn update_recurring(
     id: i64,
     input: RecurringInput,
 ) -> Result<moneta_core::recurring::RecurringTransaction, ErrorPayload> {
-    let today = today_utc();
+    let today = today_local();
     with_db(&state, |conn| recurring::update(conn, id, &input, &today))
 }
 
@@ -382,7 +617,7 @@ pub fn set_recurring_active(
     id: i64,
     active: bool,
 ) -> Result<moneta_core::recurring::RecurringTransaction, ErrorPayload> {
-    let today = if active { Some(today_utc()) } else { None };
+    let today = if active { Some(today_local()) } else { None };
     with_db(&state, |conn| {
         recurring::set_active(conn, id, active, today.as_deref())
     })
@@ -396,7 +631,7 @@ pub fn delete_recurring(state: State<'_, AppState>, id: i64) -> Result<bool, Err
 /// Создаёт операции за все наступившие даты активных правил.
 #[tauri::command]
 pub fn apply_recurring_now(state: State<'_, AppState>) -> Result<usize, ErrorPayload> {
-    let today = today_utc();
+    let today = today_local();
     with_db(&state, |conn| recurring::materialize_due(conn, &today))
 }
 
@@ -488,7 +723,7 @@ pub fn set_debt_completed(
     id: i64,
     closed_date: Option<String>,
 ) -> Result<debts::Debt, ErrorPayload> {
-    let date = closed_date.unwrap_or_else(today_utc);
+    let date = closed_date.unwrap_or_else(today_local);
     with_db(&state, |conn| debts::set_completed(conn, id, &date))
 }
 
@@ -499,7 +734,7 @@ pub fn set_debt_archived(
     id: i64,
     archived_date: Option<String>,
 ) -> Result<debts::Debt, ErrorPayload> {
-    let date = archived_date.unwrap_or_else(today_utc);
+    let date = archived_date.unwrap_or_else(today_local);
     with_db(&state, |conn| debts::set_archived(conn, id, &date))
 }
 
@@ -647,12 +882,57 @@ pub fn import_csv_apply(
     })
 }
 
+// ---------- Отчёты ----------
+
+/// Экспорт финансового отчёта (месяц или год) в PDF или CSV.
+/// Возвращает число месяцев в отчёте.
+#[tauri::command]
+pub fn export_report(
+    state: State<'_, AppState>,
+    kind: String,
+    value: String,
+    format: String,
+    path: String,
+) -> Result<usize, ErrorPayload> {
+    let (from, to, title) = moneta_core::reports::period_bounds(&kind, &value)
+        .map_err(ErrorPayload::from)?;
+    with_db(&state, |conn| match format.as_str() {
+        "pdf" => {
+            moneta_core::reports::export_pdf_report(conn, std::path::Path::new(&path), &from, &to, &title)?;
+            Ok(0)
+        }
+        "csv" => moneta_core::reports::export_csv_report(
+            conn,
+            std::path::Path::new(&path),
+            &from,
+            &to,
+            &title,
+        ),
+        other => Err(moneta_core::MonetaError::msg(format!(
+            "Неизвестный формат отчёта: {other}"
+        ))),
+    })
+}
+
 // ---------- Резервное копирование ----------
 
 #[tauri::command]
 pub fn backup_database(state: State<'_, AppState>, path: String) -> Result<(), ErrorPayload> {
     with_db(&state, |conn| {
         backup::backup_to(conn, std::path::Path::new(&path))
+    })
+}
+
+/// Создаёт зашифрованную резервную копию базы (формат age, парольная).
+/// Пароль нигде не сохраняется: без него копия не читается.
+#[tauri::command]
+pub fn backup_database_encrypted(
+    state: State<'_, AppState>,
+    path: String,
+    password: String,
+) -> Result<(), ErrorPayload> {
+    with_db(&state, |conn| {
+        backup::backup_encrypted_to(conn, std::path::Path::new(&path), &password)
     })
 }
 
@@ -666,6 +946,25 @@ pub fn restore_database(state: State<'_, AppState>, path: String) -> Result<Stri
         .lock()
         .map_err(|_| MonetaError::msg("База данных недоступна"))?;
     let report = backup::restore_from(&db_path, std::path::Path::new(&path))?;
+    *guard = moneta_core::migrations::open_and_migrate(&db_path)?;
+    Ok(report.pre_restore_backup.to_string_lossy().into_owned())
+}
+
+/// Восстанавливает базу из зашифрованной копии по паролю и перезапускает
+/// подключение. Неверный пароль отклоняется до записи в базу.
+#[tauri::command]
+pub fn restore_database_encrypted(
+    state: State<'_, AppState>,
+    path: String,
+    password: String,
+) -> Result<String, ErrorPayload> {
+    let db_path = state.db_path.clone();
+    let mut guard = state
+        .db
+        .lock()
+        .map_err(|_| MonetaError::msg("База данных недоступна"))?;
+    let report =
+        backup::restore_encrypted_from(&db_path, std::path::Path::new(&path), &password)?;
     *guard = moneta_core::migrations::open_and_migrate(&db_path)?;
     Ok(report.pre_restore_backup.to_string_lossy().into_owned())
 }

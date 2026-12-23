@@ -548,6 +548,109 @@ void (async () => {
     await applyFilter({ ...DEFAULT_HISTORY_FILTER });
   });
 
+  // ---------- Запланированные операции и календарь ----------
+
+  await astep('календарь: запланированная операция создаётся и не меняет баланс', async () => {
+    const cats = call<{ id: number; type: string; name: string }[]>('list_categories', {});
+    const food = cats.find((c) => c.type === 'expense')!;
+    const balanceBefore = (call<{ balance_minor: number }[]>('list_accounts', {}))
+      .reduce((s, a) => s + a.balance_minor, 0);
+    const created = call<{ id: number; effective_status: string; amount_minor: number }>(
+      'create_planned',
+      { input: { type: 'expense', title: 'Тестовая покупка', category_id: food.id, amount_rubles: '2500.50', account_id: null, due_date: today, note: '' } },
+    );
+    expect(created.effective_status === 'due', 'запись с датой сегодня — «наступило»');
+    expect(created.amount_minor === 250050, 'сумма в копейках');
+    const balanceAfter = (call<{ balance_minor: number }[]>('list_accounts', {}))
+      .reduce((s, a) => s + a.balance_minor, 0);
+    expect(balanceAfter === balanceBefore, 'план не двигает баланс');
+    (globalThis as unknown as { __plannedId: number }).__plannedId = created.id;
+  });
+
+  await astep('календарь: события сводятся из всех источников', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const calendar = call<{ entries: { source: string; date: string; status: string }[] }>(
+      'calendar_range',
+      { dateFrom: today, dateTo: today },
+    );
+    const planned = calendar.entries.filter((e) => e.source === 'planned');
+    expect(planned.length >= 1, 'запланированная операция в календаре');
+    expect(planned.every((e) => e.status === 'due' || e.status === 'planned' || e.status === 'overdue'), 'статусы planned корректны');
+    // Прогноз дня включает сумму запланированной операции в расход.
+    const forecast = call<{ total_expense_minor: number; days: { date: string; expense_minor: number }[] }>(
+      'forecast_days',
+      { days: 7 },
+    );
+    const day = forecast.days.find((d) => d.date === today);
+    expect(day && day.expense_minor >= 250050, 'прогноз учитывает план на сегодня');
+  });
+
+  await astep('календарь: подтверждение создаёт фактическую операцию', async () => {
+    const plannedId = (globalThis as unknown as { __plannedId: number }).__plannedId;
+    const txBefore = call<Transaction[]>('list_transactions', {}).length;
+    const confirmed = call<{ status: string; transaction_id: number | null }>('confirm_planned', { id: plannedId });
+    expect(confirmed.status === 'done', 'запись стала выполненной');
+    expect(confirmed.transaction_id != null, 'ссылка на фактическую операцию');
+    const txAfter = call<Transaction[]>('list_transactions', {});
+    expect(txAfter.length === txBefore + 1, 'фактическая операция создана');
+    // Прогноз больше не учитывает выполненный план.
+    const today = new Date().toISOString().slice(0, 10);
+    const forecast = call<{ total_expense_minor: number }>('forecast_days', { days: 7 });
+    const calendar = call<{ entries: { source: string; status: string }[] }>('calendar_range', { dateFrom: today, dateTo: today });
+    const doneEntry = calendar.entries.find((e) => e.source === 'planned' && e.status === 'done');
+    expect(doneEntry != null, 'выполненная запись видна в календаре');
+    expect(forecast.total_expense_minor === 0, 'выполненный план вне прогноза');
+  });
+
+  // ---------- Шаблоны, правила, история изменений ----------
+
+  await astep('шаблон: применяется в фактическую операцию', async () => {
+    const cats = call<{ id: number; type: string; name: string }[]>('list_categories', {});
+    const cafe = cats.find((c) => c.name === 'Кафе')!;
+    const template = call<{ id: number; amount_minor: number | null }>('create_template', {
+      input: { name: 'Кофе с собой', type: 'expense', category_id: cafe.id, account_id: null, amount_rubles: '350', note: 'утренний' },
+    });
+    expect(template.amount_minor === 35000, 'фиксированная сумма шаблона');
+    const txBefore = call<Transaction[]>('list_transactions', {}).length;
+    const applied = call<Transaction>('apply_template', { input: { template_id: template.id, date: today, amount_rubles: null } });
+    expect(applied.amount_minor === 35000, 'сумма из шаблона');
+    const txAfter = call<Transaction[]>('list_transactions', {});
+    expect(txAfter.length === txBefore + 1, 'операция создана');
+    // История: создание записано.
+    const hist = call<{ action: string }[]>('transaction_history', { transactionId: applied.id });
+    expect(hist.length === 1 && hist[0]!.action === 'created', 'снимок создания в журнале');
+    call('delete_template', { id: template.id });
+  });
+
+  await astep('правило: подсказка приоритетнее истории', async () => {
+    const cats = call<{ id: number; type: string; name: string }[]>('list_categories', {});
+    const food = cats.find((c) => c.name === 'Продукты')!;
+    const rule = call<{ id: number; is_active: boolean }>('create_categorization_rule', {
+      input: { match_kind: 'note', pattern: 'метро', category_id: food.id, priority: 10 },
+    });
+    const hint = call<{ source: string; category_id: number } | null>('suggest_category', { txType: 'expense', note: 'проезд метро', accountId: null });
+    expect(hint != null && hint.source === 'rule', 'подсказка по правилу');
+    expect(hint != null && hint.category_id === food.id, 'категория из правила');
+    call('set_categorization_rule_active', { id: rule.id, active: false });
+    const hintOff = call<{ source: string } | null>('suggest_category', { txType: 'expense', note: 'проезд метро', accountId: null });
+    expect(hintOff == null || hintOff.source === 'history', 'выключенное правило не подсказывает');
+    call('delete_categorization_rule', { id: rule.id });
+  });
+
+  await astep('история: правка хранит прежние значения', async () => {
+    const cats = call<{ id: number; type: string; name: string }[]>('list_categories', {});
+    const food = cats.find((c) => c.name === 'Продукты')!;
+    const tx = call<Transaction>('create_transaction', { input: { type: 'expense', category_id: food.id, amount_rubles: '100', date: today, note: 'журнал', account_id: null } });
+    call<Transaction>('update_transaction', { id: tx.id, input: { type: 'expense', category_id: food.id, amount_rubles: '250', date: today, note: 'журнал', account_id: null } });
+    const hist = call<{ action: string; snapshot: string }[]>('transaction_history', { transactionId: tx.id });
+    expect(hist.length >= 2, 'создание и правка в журнале');
+    expect(hist[0]!.action === 'updated', 'свежая запись — правка');
+    expect(hist[0]!.snapshot.includes('10000'), 'снимок хранит сумму до правки');
+    call('delete_transaction', { id: tx.id });
+    const after = call<{ action: string }[]>('transaction_history', { transactionId: tx.id });
+    expect(after[0]!.action === 'deleted', 'удаление записано');
+  });
+
   if (failures.length) {
     console.error(`MOCK SMOKE FAILED: ${failures.length}/${stepNo} шагов упало`);
     process.exit(1);

@@ -1229,6 +1229,29 @@ html[data-theme='light'] .modal-backdrop { background: #16202ea6; }
 .habit-row small { color: var(--muted); font-size: 10px; }
 .progress-track i.over { background: var(--red); }
 
+/* ---------- 20. Шаблоны, правила, история операции ---------- */
+
+.template-row, .rule-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg1);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 6px;
+}
+.rule-row.disabled { opacity: 0.55; }
+.template-main, .rule-main { display: flex; flex-direction: column; min-width: 0; }
+.template-main b, .rule-main b { font-size: 12px; }
+.template-main small, .rule-main small { font-size: 10px; color: var(--muted); }
+.template-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.templates-manager, .rules-manager { display: flex; flex-direction: column; gap: 10px; }
+.history-block { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.history-block h3 { font-size: 12px; margin: 0; }
+.history-block .habit-row small { display: block; }
+
 .search-field input[type='search']::-webkit-search-cancel-button,
 .search-field input[type='search']::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
 .search-field input::-ms-clear, .search-field input::-ms-reveal { display: none; width: 0; height: 0; }

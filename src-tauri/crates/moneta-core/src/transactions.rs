@@ -310,7 +310,15 @@ pub fn create(conn: &Connection, input: &TransactionInput) -> MonetaResult<Trans
             account_id
         ],
     )?;
-    get(conn, conn.last_insert_rowid())
+    let tx = get(conn, conn.last_insert_rowid())?;
+    // Журнал изменений: снимок созданной операции (схема v7).
+    crate::rules::record(
+        conn,
+        tx.id,
+        "created",
+        &serde_json::to_string(&tx).unwrap_or_default(),
+    )?;
+    Ok(tx)
 }
 
 /// Обновляет операцию целиком и возвращает обновлённую версию.
@@ -319,6 +327,10 @@ pub fn update(conn: &Connection, id: i64, input: &TransactionInput) -> MonetaRes
     validation::validate_type(&input.tx_type)?;
     validation::validate_date(&input.date)?;
     let note = validation::sanitize_note(&input.note);
+    // Журнал изменений: снимок состояния ДО правки (схема v7). Если
+    // операции нет, get вернёт ошибку раньше записи в журнал.
+    let previous = get(conn, id)?;
+    let old_snapshot = serde_json::to_string(&previous).unwrap_or_default();
 
     let category_type: String = conn
         .query_row(
@@ -354,11 +366,18 @@ pub fn update(conn: &Connection, id: i64, input: &TransactionInput) -> MonetaRes
     if affected == 0 {
         return Err(MonetaError::msg("Операция не найдена"));
     }
+    crate::rules::record(conn, id, "updated", &old_snapshot)?;
     get(conn, id)
 }
 
 /// Удаляет операцию. Возвращает false, если её уже не было.
 pub fn delete(conn: &Connection, id: i64) -> MonetaResult<bool> {
+    // Журнал: снимок удаляемой операции — по нему можно посмотреть,
+    // что именно удалили (схема v7).
+    if let Ok(previous) = get(conn, id) {
+        let snapshot = serde_json::to_string(&previous).unwrap_or_default();
+        crate::rules::record(conn, id, "deleted", &snapshot)?;
+    }
     let affected = conn.execute("DELETE FROM transactions WHERE id = ?1", params![id])?;
     Ok(affected > 0)
 }
@@ -378,14 +397,28 @@ pub struct CategorySuggestion {
     pub color: String,
     /// Сколько операций с такой заметкой попало в категорию.
     pub matches: i64,
+    /// Откуда подсказка: rule (правило пользователя) | history (история).
+    pub source: String,
 }
 
 pub fn suggest_category(
     conn: &Connection,
     tx_type: &str,
     note: &str,
+    account_id: Option<i64>,
 ) -> MonetaResult<Option<CategorySuggestion>> {
     validation::validate_type(tx_type)?;
+    // Сначала правила пользователя: они точнее статистики истории.
+    if let Ok(Some(rule)) = crate::rules::best_rule(conn, tx_type, note, account_id) {
+        return Ok(Some(CategorySuggestion {
+            category_id: rule.category_id,
+            category_name: rule.category_name,
+            icon: rule.icon,
+            color: rule.color,
+            matches: 1,
+            source: "rule".to_string(),
+        }));
+    }
     let needle = normalize_note(note);
     if needle.is_empty() {
         return Ok(None);
@@ -442,6 +475,7 @@ pub fn suggest_category(
         icon,
         color,
         matches,
+        source: "history".to_string(),
     }))
 }
 
@@ -554,7 +588,7 @@ mod tests {
         }
 
         // Доминирующая категория подсказывается; регистр и пробелы не важны.
-        let hint = suggest_category(&conn, "expense", "  ПЯТЁРОЧКА ")
+        let hint = suggest_category(&conn, "expense", "  ПЯТЁРОЧКА ", None)
             .unwrap()
             .unwrap();
         assert_eq!(hint.category_id, food);
@@ -562,18 +596,24 @@ mod tests {
         assert_eq!(hint.matches, 2);
 
         // Однозначное совпадение — тоже подсказка.
-        let hint = suggest_category(&conn, "expense", "кофе").unwrap().unwrap();
+        let hint = suggest_category(&conn, "expense", "кофе", None)
+            .unwrap()
+            .unwrap();
         assert_eq!(hint.category_id, cafe);
         assert_eq!(hint.matches, 1);
 
         // Неоднозначная история (ничья 1:1 невозможна здесь, но пустая
         // заметка и незнакомое слово подсказки не дают).
-        assert!(suggest_category(&conn, "expense", "").unwrap().is_none());
-        assert!(suggest_category(&conn, "expense", "азбука вкуса")
+        assert!(suggest_category(&conn, "expense", "", None)
+            .unwrap()
+            .is_none());
+        assert!(suggest_category(&conn, "expense", "азбука вкуса", None)
             .unwrap()
             .is_none());
         // Тип должен учитываться: у доходов своя история.
-        assert!(suggest_category(&conn, "income", "кофе").unwrap().is_none());
+        assert!(suggest_category(&conn, "income", "кофе", None)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

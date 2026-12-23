@@ -205,7 +205,7 @@ async function suggestCategoryByNote(): Promise<void> {
     return;
   }
   try {
-    const suggestion = await api.suggestCategory(selectedType, note);
+    const suggestion = await api.suggestCategory(selectedType, note, selectedAccountId);
     if (!suggestion) {
       hint.classList.add('hidden');
       return;
@@ -216,7 +216,11 @@ async function suggestCategoryByNote(): Promise<void> {
     if (!stillCurrent) return;
     selectedCategoryId = suggestion.category_id;
     renderCategoryPicker(selectedType, selectedCategoryId);
-    hint.innerHTML = `<i data-lucide="sparkles"></i> Категория «${escapeHtml(suggestion.category_name)}» выбрана по истории (${suggestion.matches} ${suggestion.matches === 1 ? 'операция' : 'операции'})`;
+    const origin =
+      suggestion.source === 'rule'
+        ? 'по правилу категоризации'
+        : `по истории (${suggestion.matches} ${suggestion.matches === 1 ? 'операция' : 'операции'})`;
+    hint.innerHTML = `<i data-lucide="sparkles"></i> Категория «${escapeHtml(suggestion.category_name)}» выбрана ${origin}`;
     hint.classList.remove('hidden');
     renderIcons();
   } catch {
@@ -230,7 +234,11 @@ function scheduleSuggest(): void {
   suggestTimer = window.setTimeout(() => void suggestCategoryByNote(), 350);
 }
 
-function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
+function openModal(
+  type?: 'expense' | 'income',
+  editing?: Transaction,
+  prefill?: { type: 'expense' | 'income'; category_id: number; account_id: number | null; amount_rubles: string | null; note: string },
+): void {
   // Для новой операции сохраняем последний выбранный тип (доход/расход),
   // а поля формы всегда очищаем — старые значения не должны переноситься.
   selectedType = editing?.type ?? type ?? selectedType;
@@ -240,15 +248,20 @@ function openModal(type?: 'expense' | 'income', editing?: Transaction): void {
   $('#submitTransaction').textContent = editing ? 'Сохранить' : 'Добавить операцию';
   const typeSwitch = $('#transactionForm').querySelector('.type-switch') as HTMLElement | null;
   typeSwitch?.style.setProperty('display', editing ? 'none' : '');
-  ($('#amountInput') as HTMLInputElement).value = editing ? String(editing.amount_rubles) : '';
+  ($('#amountInput') as HTMLInputElement).value = editing
+    ? String(editing.amount_rubles)
+    : prefill?.amount_rubles != null
+      ? prefill.amount_rubles
+      : '';
   ($('#dateInput') as HTMLInputElement).value = editing ? editing.date : todayIso();
-  ($('#noteInput') as HTMLInputElement).value = editing ? editing.note : '';
+  ($('#noteInput') as HTMLInputElement).value = editing ? editing.note : (prefill?.note ?? '');
   // Автокатегории: новая операция начинается без подсказки.
   if (suggestTimer !== null) window.clearTimeout(suggestTimer);
   $('#categoryHint').classList.add('hidden');
   syncTypeSwitch();
-  selectedCategoryId = editing?.category_id ?? null;
+  selectedCategoryId = editing?.category_id ?? prefill?.category_id ?? null;
   selectedCategoryId = renderCategoryPicker(selectedType, selectedCategoryId);
+  if (prefill?.account_id != null && !editing) selectedAccountId = prefill.account_id;
   selectedAccountId = renderAccountPicker(selectedAccountId);
   const backdrop = $('#modalBackdrop');
   backdrop.classList.remove('hidden');
@@ -831,6 +844,35 @@ function bindEvents(): void {
   $('#importData').addEventListener('click', () => void importData());
   $('#importBankData').addEventListener('click', () => void importBankData());
   $('#addPlanned').addEventListener('click', () => void openPlannedDialog());
+  $('#templatesSetting').addEventListener('click', () => {
+    import('./dialogs/templates').then((m) =>
+      m.templatesDialog((prefill) => openModal(prefill.type, undefined, prefill)),
+    );
+  });
+  $('#rulesSetting').addEventListener('click', () => {
+    import('./dialogs/rules').then((m) => m.rulesDialog());
+  });
+
+  // Горячие клавиши (Этап F): N — новая операция, F — поиск по операциям.
+  // Не срабатывают в полях ввода и при открытом диалоге.
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement;
+    if (target.matches('input, textarea, select')) return;
+    if (dialogOpen() || !$('#modalBackdrop').classList.contains('hidden')) return;
+    const key = e.key.toLowerCase();
+    if (key === 'n' || key === 'т') {
+      e.preventDefault();
+      openModal();
+    } else if (key === 'f' || key === 'а') {
+      e.preventDefault();
+      setPage('transactions');
+      ($('#transactionSearch') as HTMLInputElement).focus();
+    } else if (key === 'c' || key === 'с') {
+      e.preventDefault();
+      setPage('calendar');
+    }
+  });
   $('#scenariosBtn').addEventListener('click', () => {
     import('./dialogs/scenarios').then((m) => m.scenariosDialog());
   });

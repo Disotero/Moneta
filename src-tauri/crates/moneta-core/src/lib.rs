@@ -19,9 +19,11 @@ pub mod habits;
 pub mod migrations;
 pub mod planned;
 pub mod recurring;
+pub mod rules;
 pub mod scenarios;
 pub mod security;
 pub mod settings;
+pub mod templates;
 pub mod transactions;
 pub mod validation;
 

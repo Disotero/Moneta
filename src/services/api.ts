@@ -579,6 +579,73 @@ export interface HabitsReport {
   summary: string[];
 }
 
+// ---- Шаблоны, правила автокатегоризации, история изменений ----
+
+export interface OperationTemplate {
+  id: number;
+  name: string;
+  type: TxType;
+  category_id: number;
+  category_name: string;
+  icon: string;
+  color: string;
+  account_id: number | null;
+  account_name: string | null;
+  amount_minor: number | null;
+  amount_rubles: number | null;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TemplateInput {
+  name: string;
+  type: TxType;
+  category_id: number;
+  account_id?: number | null;
+  amount_rubles?: string | null;
+  note?: string;
+}
+
+export interface ApplyTemplateInput {
+  template_id: number;
+  date?: string | null;
+  amount_rubles?: string | null;
+}
+
+export interface CategorizationRule {
+  id: number;
+  match_kind: 'note' | 'account';
+  pattern: string;
+  account_id: number | null;
+  account_name: string | null;
+  category_id: number;
+  category_name: string;
+  category_type: TxType;
+  icon: string;
+  color: string;
+  priority: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RuleInput {
+  match_kind: 'note' | 'account';
+  pattern?: string;
+  account_id?: number | null;
+  category_id: number;
+  priority?: number;
+}
+
+export interface TransactionHistoryEntry {
+  id: number;
+  transaction_id: number;
+  action: 'created' | 'updated' | 'deleted';
+  snapshot: string;
+  changed_at: string;
+}
+
 export interface ImportPreview {
   valid_rows: {
     tx_type: TxType;
@@ -617,6 +684,8 @@ export interface DeleteCheck {
 // ---- Автокатегории ----
 
 export interface CategorySuggestion {
+  /** Откуда подсказка: rule (правило) | history (история операций). */
+  source?: string;
   category_id: number;
   category_name: string;
   icon: string;
@@ -705,8 +774,8 @@ export const api = {
     return call('delete_transaction', { id });
   },
   /** Автокатегории: подсказка категории по истории заметок (П-18). */
-  suggestCategory(txType: TxType, note: string): Promise<CategorySuggestion | null> {
-    return call('suggest_category', { txType, note });
+  suggestCategory(txType: TxType, note: string, accountId?: number | null): Promise<CategorySuggestion | null> {
+    return call('suggest_category', { txType, note, accountId: accountId ?? null });
   },
 
   // Категории
@@ -812,6 +881,46 @@ export const api = {
   /** Отчёт о финансовых привычках. */
   habitsReport(): Promise<HabitsReport> {
     return call('habits_report');
+  },
+
+  // Шаблоны операций
+  listTemplates(): Promise<OperationTemplate[]> {
+    return call('list_templates');
+  },
+  createTemplate(input: TemplateInput): Promise<OperationTemplate> {
+    return call('create_template', { input });
+  },
+  updateTemplate(id: number, input: TemplateInput): Promise<OperationTemplate> {
+    return call('update_template', { id, input });
+  },
+  deleteTemplate(id: number): Promise<boolean> {
+    return call('delete_template', { id });
+  },
+  /** Применение шаблона: создаёт фактическую операцию. */
+  applyTemplate(input: ApplyTemplateInput): Promise<Transaction> {
+    return call('apply_template', { input });
+  },
+
+  // Правила автокатегоризации
+  listRules(): Promise<CategorizationRule[]> {
+    return call('list_categorization_rules');
+  },
+  createRule(input: RuleInput): Promise<CategorizationRule> {
+    return call('create_categorization_rule', { input });
+  },
+  updateRule(id: number, input: RuleInput): Promise<CategorizationRule> {
+    return call('update_categorization_rule', { id, input });
+  },
+  setRuleActive(id: number, active: boolean): Promise<CategorizationRule> {
+    return call('set_categorization_rule_active', { id, active });
+  },
+  deleteRule(id: number): Promise<boolean> {
+    return call('delete_categorization_rule', { id });
+  },
+
+  /** Журнал изменений операции (снимки «как было»). */
+  transactionHistory(transactionId: number): Promise<TransactionHistoryEntry[]> {
+    return call('transaction_history', { transactionId });
   },
 
   // Сценарии (читают реальные данные, ничего не пишут)

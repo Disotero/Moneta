@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use crate::error::{MonetaError, MonetaResult};
 
 /// Номер текущей версии схемы.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// Создаёт (или открывает) базу в указанном файле, применяет все недостающие
 /// миграции и включает внешние ключи. Вызывать один раз при старте приложения.
@@ -198,6 +198,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 6,
         apply: migrate_v6,
     },
+    Migration {
+        version: 7,
+        apply: migrate_v7,
+    },
 ];
 
 /// Схема v6: запланированные операции финансового календаря.
@@ -230,6 +234,64 @@ pub fn migrate_v6(conn: &Connection) -> MonetaResult<()> {
         CREATE INDEX idx_planned_due ON planned_operations(due_date, status);
         CREATE INDEX idx_planned_status ON planned_operations(status, due_date);
         CREATE INDEX idx_planned_account ON planned_operations(account_id);
+        "#,
+    )?;
+    Ok(())
+}
+
+/// Схема v7: удобство операций — шаблоны, правила автокатегоризации и
+/// история изменений операций.
+///
+/// 1. `operation_templates` — быстрые шаблоны для часто повторяющихся
+///    покупок: имя, тип, категория, счёт, фиксированная сумма (может
+///    отсутствовать — тогда спрашивается при применении) и заметка.
+/// 2. `categorization_rules` — правила пользователя: подстрока комментария
+///    или конкретный счёт подсказывают категорию в форме операции.
+///    Приоритет выше, чем у подсказки по истории.
+/// 3. `transaction_history` — журнал изменений операций: снимок состояния
+///    записывается при создании, правке и удалении; по нему показывается
+///    «как было» для каждой операции.
+pub fn migrate_v7(conn: &Connection) -> MonetaResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE operation_templates (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            name         TEXT NOT NULL,
+            kind         TEXT NOT NULL CHECK (kind IN ('income','expense')),
+            category_id  INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+            account_id   INTEGER,
+            amount_minor INTEGER CHECK (amount_minor IS NULL OR amount_minor > 0),
+            note         TEXT NOT NULL DEFAULT '',
+            created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE INDEX idx_templates_kind ON operation_templates(kind, name);
+
+        CREATE TABLE categorization_rules (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            -- note (подстрока комментария) | account (конкретный счёт)
+            match_kind   TEXT NOT NULL CHECK (match_kind IN ('note','account')),
+            -- Подстрока для note (сравнение без учёта регистра).
+            pattern      TEXT NOT NULL DEFAULT '',
+            -- Счёт для match_kind = 'account'; целостность — доменным слоем.
+            account_id   INTEGER,
+            category_id  INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+            priority     INTEGER NOT NULL DEFAULT 0,
+            is_active    INTEGER NOT NULL DEFAULT 1,
+            created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE INDEX idx_rules_active ON categorization_rules(is_active, priority DESC);
+
+        CREATE TABLE transaction_history (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            transaction_id INTEGER NOT NULL,
+            -- created | updated | deleted
+            action         TEXT NOT NULL CHECK (action IN ('created','updated','deleted')),
+            snapshot       TEXT NOT NULL,
+            changed_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE INDEX idx_tx_history_tx ON transaction_history(transaction_id, changed_at);
         "#,
     )?;
     Ok(())
@@ -986,6 +1048,39 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA user_version = 99;").unwrap();
         assert!(migrate(&conn).is_err());
+    }
+
+    #[test]
+    fn upgrade_from_v6_adds_templates_rules_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v6.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            migrate_v1(&conn).unwrap();
+            migrate_v2(&conn).unwrap();
+            migrate_v3(&conn).unwrap();
+            migrate_v4(&conn).unwrap();
+            migrate_v5(&conn).unwrap();
+            migrate_v6(&conn).unwrap();
+            conn.execute_batch("PRAGMA user_version = 6;").unwrap();
+            drop(conn);
+        }
+        let upgraded = open_and_migrate(&path).unwrap();
+        assert_eq!(read_user_version(&upgraded).unwrap(), SCHEMA_VERSION);
+        for table in [
+            "operation_templates",
+            "categorization_rules",
+            "transaction_history",
+        ] {
+            let exists: i64 = upgraded
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "таблица {table} должна существовать");
+        }
     }
 
     #[test]

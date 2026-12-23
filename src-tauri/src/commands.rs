@@ -121,9 +121,10 @@ pub fn suggest_category(
     state: State<'_, AppState>,
     tx_type: String,
     note: String,
+    account_id: Option<i64>,
 ) -> Result<Option<moneta_core::transactions::CategorySuggestion>, ErrorPayload> {
     with_db(&state, |conn| {
-        moneta_core::transactions::suggest_category(conn, &tx_type, &note)
+        moneta_core::transactions::suggest_category(conn, &tx_type, &note, account_id)
     })
 }
 
@@ -432,6 +433,100 @@ pub fn forecast_days(
     let today = today_local();
     let horizon = days.unwrap_or(30).clamp(1, 365);
     with_db(&state, |conn| moneta_core::forecast::forecast(conn, &today, horizon))
+}
+
+// ---------- Шаблоны операций ----------
+
+#[tauri::command]
+pub fn list_templates(
+    state: State<'_, AppState>,
+) -> Result<Vec<moneta_core::templates::OperationTemplate>, ErrorPayload> {
+    with_db(&state, moneta_core::templates::list)
+}
+
+#[tauri::command]
+pub fn create_template(
+    state: State<'_, AppState>,
+    input: moneta_core::templates::TemplateInput,
+) -> Result<moneta_core::templates::OperationTemplate, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::templates::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_template(
+    state: State<'_, AppState>,
+    id: i64,
+    input: moneta_core::templates::TemplateInput,
+) -> Result<moneta_core::templates::OperationTemplate, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::templates::update(conn, id, &input))
+}
+
+#[tauri::command]
+pub fn delete_template(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::templates::delete(conn, id))
+}
+
+/// Применение шаблона: создаёт фактическую операцию на выбранную дату.
+#[tauri::command]
+pub fn apply_template(
+    state: State<'_, AppState>,
+    input: moneta_core::templates::ApplyTemplateInput,
+) -> Result<moneta_core::transactions::Transaction, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::templates::apply(conn, &input))
+}
+
+// ---------- Правила автокатегоризации ----------
+
+#[tauri::command]
+pub fn list_categorization_rules(
+    state: State<'_, AppState>,
+) -> Result<Vec<moneta_core::rules::CategorizationRule>, ErrorPayload> {
+    with_db(&state, moneta_core::rules::list)
+}
+
+#[tauri::command]
+pub fn create_categorization_rule(
+    state: State<'_, AppState>,
+    input: moneta_core::rules::RuleInput,
+) -> Result<moneta_core::rules::CategorizationRule, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_categorization_rule(
+    state: State<'_, AppState>,
+    id: i64,
+    input: moneta_core::rules::RuleInput,
+) -> Result<moneta_core::rules::CategorizationRule, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::update(conn, id, &input))
+}
+
+#[tauri::command]
+pub fn set_categorization_rule_active(
+    state: State<'_, AppState>,
+    id: i64,
+    active: bool,
+) -> Result<moneta_core::rules::CategorizationRule, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::set_active(conn, id, active))
+}
+
+#[tauri::command]
+pub fn delete_categorization_rule(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::delete(conn, id))
+}
+
+// ---------- История изменений операций ----------
+
+/// Журнал изменений операции (снимки «как было»).
+#[tauri::command]
+pub fn transaction_history(
+    state: State<'_, AppState>,
+    transaction_id: i64,
+) -> Result<Vec<moneta_core::rules::TransactionHistoryEntry>, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::rules::list_history(conn, transaction_id))
 }
 
 // ---------- Анализ привычек ----------

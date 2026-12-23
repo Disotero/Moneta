@@ -45,6 +45,11 @@ import type {
   ExpenseChangeInput,
   ExpenseChangeResult,
   HabitsReport,
+  OperationTemplate,
+  TemplateInput,
+  ApplyTemplateInput,
+  CategorizationRule,
+  RuleInput,
   MonthHabit,
   CategoryTrend,
   UnusualTx,
@@ -142,6 +147,38 @@ interface MockRecurring {
   is_active: boolean;
   created_at: string;
   updated_at: string;
+}
+
+interface MockTemplate {
+  id: number;
+  name: string;
+  type: TxType;
+  category_id: number;
+  account_id: number | null;
+  amount_minor: number | null;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockRule {
+  id: number;
+  match_kind: 'note' | 'account';
+  pattern: string;
+  account_id: number | null;
+  category_id: number;
+  priority: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MockHistoryEntry {
+  id: number;
+  transaction_id: number;
+  action: 'created' | 'updated' | 'deleted';
+  snapshot: string;
+  changed_at: string;
 }
 
 interface MockPlanned {
@@ -242,6 +279,9 @@ interface MockDb {
   debts: MockDebt[];
   debtPayments: MockDebtPayment[];
   planned: MockPlanned[];
+  templates: MockTemplate[];
+  rules: MockRule[];
+  txHistory: MockHistoryEntry[];
   budgets: Record<string, number>; // month -> total_limit_minor
   categoryBudgets: Record<string, number>; // "categoryId|month" -> amount
   settings: AppSettings;
@@ -303,6 +343,10 @@ function loadDb(): MockDb {
     if (!Array.isArray(db.debtPayments)) db.debtPayments = [];
     // Мок версии до запланированных операций (схема v6).
     if (!Array.isArray(db.planned)) db.planned = [];
+    // Мок версии до шаблонов/правил/истории (схема v7).
+    if (!Array.isArray(db.templates)) db.templates = [];
+    if (!Array.isArray(db.rules)) db.rules = [];
+    if (!Array.isArray(db.txHistory)) db.txHistory = [];
       if (typeof db.pin !== 'string') db.pin = null;
       // Мок версии до счетов: добавляем стартовые счета и относим историю
       // к первому из них — так же, как миграция v3 в настоящей базе.
@@ -335,6 +379,9 @@ function loadDb(): MockDb {
     recurring: [],
     goals: [],
     planned: [],
+    templates: [],
+    rules: [],
+    txHistory: [],
     accounts: defaultAccounts(),
     transfers: [],
     debts: [],
@@ -475,6 +522,63 @@ function plannedDto(db: MockDb, p: MockPlanned): PlannedOperation {
     created_at: p.created_at,
     updated_at: p.updated_at,
   };
+}
+
+function templateDto(db: MockDb, t: MockTemplate): OperationTemplate {
+  const cat = db.categories.find((c) => c.id === t.category_id);
+  const account = t.account_id != null ? db.accounts.find((a) => a.id === t.account_id) : undefined;
+  return {
+    id: t.id,
+    name: t.name,
+    type: t.type,
+    category_id: t.category_id,
+    category_name: cat?.name ?? '?',
+    icon: cat?.icon ?? 'ellipsis',
+    color: cat?.color ?? 'green',
+    account_id: t.account_id ?? null,
+    account_name: account?.name ?? null,
+    amount_minor: t.amount_minor,
+    amount_rubles: t.amount_minor != null ? t.amount_minor / 100 : null,
+    note: t.note,
+    created_at: t.created_at,
+    updated_at: t.updated_at,
+  };
+}
+
+function ruleDto(db: MockDb, r: MockRule): CategorizationRule {
+  const cat = db.categories.find((c) => c.id === r.category_id);
+  const account = r.account_id != null ? db.accounts.find((a) => a.id === r.account_id) : undefined;
+  return {
+    id: r.id,
+    match_kind: r.match_kind,
+    pattern: r.pattern,
+    account_id: r.account_id ?? null,
+    account_name: account?.name ?? null,
+    category_id: r.category_id,
+    category_name: cat?.name ?? '?',
+    category_type: cat?.type ?? 'expense',
+    icon: cat?.icon ?? 'ellipsis',
+    color: cat?.color ?? 'green',
+    priority: r.priority,
+    is_active: r.is_active,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+  };
+}
+
+function mockRecordHistory(
+  db: MockDb,
+  transactionId: number,
+  action: 'created' | 'updated' | 'deleted',
+  tx: Transaction,
+): void {
+  db.txHistory.push({
+    id: ++db.nextId,
+    transaction_id: transactionId,
+    action,
+    snapshot: JSON.stringify(tx),
+    changed_at: nowIso(),
+  });
 }
 
 function isoOfMock(dt: Date): string {
@@ -1627,6 +1731,7 @@ export function createMockHandlers(): Record<string, Handler> {
         updated_at: nowIso(),
       };
       db.transactions.push(created);
+      mockRecordHistory(db, created.id, 'created', txDto(db, created));
       saveDb(db);
       return txDto(db, created);
     },
@@ -1634,6 +1739,7 @@ export function createMockHandlers(): Record<string, Handler> {
     update_transaction: ({ id, input }) => {
       const t = db.transactions.find((x) => x.id === id);
       if (!t) throw new Error('Операция не найдена');
+      const before = txDto(db, t);
       const inp = input as { type: TxType; category_id: number; amount_rubles: string; date: string; note: string; account_id?: number | null };
       const amount = minorFromRubles(inp.amount_rubles);
       const cat = db.categories.find((c) => c.id === inp.category_id);
@@ -1649,11 +1755,14 @@ export function createMockHandlers(): Record<string, Handler> {
         note: inp.note.trim(),
         updated_at: nowIso(),
       });
+      mockRecordHistory(db, t.id, 'updated', before);
       saveDb(db);
       return txDto(db, t);
     },
 
     delete_transaction: ({ id }) => {
+      const removed = db.transactions.find((t) => t.id === id);
+      if (removed) mockRecordHistory(db, Number(id), 'deleted', txDto(db, removed));
       const before = db.transactions.length;
       db.transactions = db.transactions.filter((t) => t.id !== id);
       saveDb(db);
@@ -1906,6 +2015,166 @@ export function createMockHandlers(): Record<string, Handler> {
       }
       saveDb(db);
       return created;
+    },
+
+    // ---------- Шаблоны, правила, история изменений (мок, схема v7) ----------
+
+    list_templates: () => db.templates.map((t) => templateDto(db, t)),
+
+    create_template: ({ input }) => {
+      const inp = input as TemplateInput;
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип шаблона не совпадает с типом категории');
+      const name = (inp.name ?? '').trim();
+      if (!name || name.length > 60) throw new Error('Имя шаблона — от 1 до 60 символов');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
+      const amount =
+        inp.amount_rubles && inp.amount_rubles.trim() !== ''
+          ? minorFromRubles(inp.amount_rubles)
+          : null;
+      const created: MockTemplate = {
+        id: ++db.nextId,
+        name,
+        type: inp.type,
+        category_id: inp.category_id,
+        account_id: account.id,
+        amount_minor: amount,
+        note: (inp.note ?? '').trim(),
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.templates.push(created);
+      saveDb(db);
+      return templateDto(db, created);
+    },
+
+    update_template: ({ id, input }) => {
+      const t = db.templates.find((x) => x.id === id);
+      if (!t) throw new Error('Шаблон не найден');
+      const inp = input as TemplateInput;
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип шаблона не совпадает с типом категории');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
+      t.name = (inp.name ?? '').trim();
+      t.type = inp.type;
+      t.category_id = inp.category_id;
+      t.account_id = account.id;
+      t.amount_minor = inp.amount_rubles && inp.amount_rubles.trim() !== '' ? minorFromRubles(inp.amount_rubles) : null;
+      t.note = (inp.note ?? '').trim();
+      t.updated_at = nowIso();
+      saveDb(db);
+      return templateDto(db, t);
+    },
+
+    delete_template: ({ id }) => {
+      const before = db.templates.length;
+      db.templates = db.templates.filter((t) => t.id !== id);
+      saveDb(db);
+      return db.templates.length < before;
+    },
+
+    apply_template: ({ input }) => {
+      const inp = input as ApplyTemplateInput;
+      const t = db.templates.find((x) => x.id === inp.template_id);
+      if (!t) throw new Error('Шаблон не найден');
+      const amountMinor = inp.amount_rubles && inp.amount_rubles.trim() !== ''
+        ? minorFromRubles(inp.amount_rubles)
+        : t.amount_minor;
+      if (amountMinor == null) {
+        throw new Error('У шаблона нет фиксированной суммы — укажите сумму при применении');
+      }
+      const account = resolveMockAccount(db, t.account_id);
+      const created: MockTransaction = {
+        id: ++db.nextId,
+        type: t.type,
+        category_id: t.category_id,
+        account_id: account.id,
+        amount_minor: amountMinor,
+        date: inp.date || todayIso(),
+        note: t.note,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.transactions.push(created);
+      mockRecordHistory(db, created.id, 'created', txDto(db, created));
+      saveDb(db);
+      return txDto(db, created);
+    },
+
+    list_categorization_rules: () => db.rules.map((r) => ruleDto(db, r)),
+
+    create_categorization_rule: ({ input }) => {
+      const inp = input as RuleInput;
+      if (inp.match_kind !== 'note' && inp.match_kind !== 'account') {
+        throw new Error('Правило сопоставляется по комментариям или по счёту');
+      }
+      if (inp.match_kind === 'account' && inp.account_id == null) {
+        throw new Error('Для правила по счёту выберите счёт');
+      }
+      const pattern = (inp.pattern ?? '').trim();
+      if (inp.match_kind === 'note' && (!pattern || pattern.length > 60)) {
+        throw new Error('Подстрока комментария — от 1 до 60 символов');
+      }
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      const account = inp.account_id != null ? resolveMockAccount(db, inp.account_id) : null;
+      const created: MockRule = {
+        id: ++db.nextId,
+        match_kind: inp.match_kind,
+        pattern,
+        account_id: account?.id ?? null,
+        category_id: inp.category_id,
+        priority: inp.priority ?? 0,
+        is_active: true,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.rules.push(created);
+      saveDb(db);
+      return ruleDto(db, created);
+    },
+
+    update_categorization_rule: ({ id, input }) => {
+      const r = db.rules.find((x) => x.id === id);
+      if (!r) throw new Error('Правило не найдено');
+      const inp = input as RuleInput;
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      r.match_kind = inp.match_kind;
+      r.pattern = (inp.pattern ?? '').trim();
+      r.account_id = inp.account_id ?? null;
+      r.category_id = inp.category_id;
+      r.priority = inp.priority ?? 0;
+      r.updated_at = nowIso();
+      saveDb(db);
+      return ruleDto(db, r);
+    },
+
+    set_categorization_rule_active: ({ id, active }) => {
+      const r = db.rules.find((x) => x.id === id);
+      if (!r) throw new Error('Правило не найдено');
+      r.is_active = Boolean(active);
+      r.updated_at = nowIso();
+      saveDb(db);
+      return ruleDto(db, r);
+    },
+
+    delete_categorization_rule: ({ id }) => {
+      const before = db.rules.length;
+      db.rules = db.rules.filter((r) => r.id !== id);
+      saveDb(db);
+      return db.rules.length < before;
+    },
+
+    transaction_history: ({ transactionId }) => {
+      const id = Number(transactionId);
+      return db.txHistory
+        .filter((h) => h.transaction_id === id)
+        .sort((a, b) => b.id - a.id)
+        .slice(0, 50)
+        .map((h) => ({ ...h }));
     },
 
     // ---------- Запланированные операции и календарь (мок) ----------
@@ -2239,8 +2508,38 @@ export function createMockHandlers(): Record<string, Handler> {
 
     // ---------- Автокатегории (мок, П-18) ----------
 
-    suggest_category: ({ txType, note }) => {
+    suggest_category: ({ txType, note, accountId }) => {
       const type = String(txType) as TxType;
+      // Сначала правила пользователя (схема v7): приоритет выше истории.
+      for (const rule of db.rules) {
+        if (!rule.is_active) continue;
+        const cat = db.categories.find((c) => c.id === rule.category_id);
+        if (!cat || cat.type !== type) continue;
+        if (rule.match_kind === 'note') {
+          const pattern = rule.pattern.trim().toLowerCase();
+          const needle0 = String(note ?? '').trim().toLowerCase();
+          if (pattern && needle0 && needle0.includes(pattern)) {
+            return {
+              category_id: cat.id,
+              category_name: cat.name,
+              icon: cat.icon,
+              color: cat.color,
+              matches: 1,
+              source: 'rule',
+            };
+          }
+        }
+        if (rule.match_kind === 'account' && rule.account_id != null && rule.account_id === Number(accountId)) {
+          return {
+            category_id: cat.id,
+            category_name: cat.name,
+            icon: cat.icon,
+            color: cat.color,
+            matches: 1,
+            source: 'rule',
+          };
+        }
+      }
       const needle = String(note ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
       if (!needle) return null;
       const counts = new Map<number, number>();
@@ -2261,6 +2560,7 @@ export function createMockHandlers(): Record<string, Handler> {
         icon: cat.icon,
         color: cat.color,
         matches,
+        source: 'history',
       };
     },
 

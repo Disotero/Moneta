@@ -27,10 +27,47 @@ export function transactionDetails(
      <div class="dialog-buttons">
        <button class="secondary-button" data-edit><i data-lucide="pencil"></i> Изменить</button>
        <button class="danger-button" data-delete><i data-lucide="trash-2"></i> Удалить</button>
+     </div>
+     <div class="history-block" id="txHistoryBlock">
+       <div class="section-title-row"><h3>История изменений</h3></div>
+       <div id="txHistoryList"><p class="dialog-text small muted">Загрузка…</p></div>
      </div>`,
   );
   renderIcons();
   const el = document.body.lastElementChild as HTMLElement;
+
+  // Журнал изменений (схема v7): снимки «как было» при создании/правке/удалении.
+  void (async () => {
+    const listHost = el.querySelector('#txHistoryList');
+    if (!listHost) return;
+    try {
+      const entries = await api.transactionHistory(t.id);
+      if (!entries.length) {
+        listHost.innerHTML = `<p class="dialog-text small muted">Операция без изменений.</p>`;
+        return;
+      }
+      const actionLabels: Record<string, string> = {
+        created: 'создана',
+        updated: 'изменена (состояние до правки)',
+        deleted: 'удалена',
+      };
+      listHost.innerHTML = entries
+        .slice(0, 10)
+        .map((entry) => {
+          let detail = '';
+          try {
+            const snapshot = JSON.parse(entry.snapshot) as Transaction;
+            detail = `${formatDateFull(snapshot.date)} · ${escapeHtml(snapshot.category_name)} · ${money(snapshot.amount_rubles)}${snapshot.note ? ` · ${escapeHtml(snapshot.note)}` : ''}`;
+          } catch {
+            detail = '';
+          }
+          return `<div class="habit-row"><span><b>${actionLabels[entry.action] ?? entry.action}</b><small>${detail || entry.changed_at}</small></span></div>`;
+        })
+        .join('');
+    } catch {
+      listHost.innerHTML = `<p class="dialog-text small muted">История недоступна.</p>`;
+    }
+  })();
   el.querySelector('[data-edit]')?.addEventListener('click', () => {
     handle.close();
     onEdit(t);

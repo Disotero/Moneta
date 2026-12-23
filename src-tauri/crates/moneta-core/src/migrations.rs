@@ -38,6 +38,9 @@ pub fn open_and_migrate(path: &Path) -> MonetaResult<Connection> {
 
 /// Снимок базы перед обновлением схемы: `<имя>.backup-v<старая>-<метка>.db`.
 /// Ошибка копирования прерывает обновление — база остаётся на старой версии.
+///
+/// После снимка применяется ротация: в каталоге остаются самые свежие
+/// копии обновлений (`KEEP_UPGRADE_BACKUPS`), старые удаляются.
 fn backup_before_upgrade(conn: &Connection, path: &Path, version: u32) -> MonetaResult<()> {
     let stem = path
         .file_stem()
@@ -49,8 +52,19 @@ fn backup_before_upgrade(conn: &Connection, path: &Path, version: u32) -> Moneta
         "VACUUM INTO ?1",
         rusqlite::params![backup_path.to_string_lossy()],
     )?;
+    // Ротация: снимок уже создан, поэтому даже если удалить старые копии
+    // не удалось, обновление не должно прерываться — копии накапливаются,
+    // данные не страдают.
+    let _ = crate::backup::rotate_backups(
+        path.parent().unwrap_or(Path::new(".")),
+        &format!("{stem}.backup-"),
+        KEEP_UPGRADE_BACKUPS,
+    );
     Ok(())
 }
+
+/// Сколько автоматических снимков перед обновлением схемы хранится.
+const KEEP_UPGRADE_BACKUPS: usize = 5;
 
 /// Метка времени YYYYMMDD-HHMMSS (UTC) для имён резервных копий.
 fn timestamp_stamp() -> String {

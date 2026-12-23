@@ -459,6 +459,53 @@ async function restoreData(): Promise<void> {
   }
 }
 
+/** Зашифрованная копия базы: пароль спрашивается и нигде не сохраняется. */
+async function backupEncryptedData(): Promise<void> {
+  try {
+    const password = await promptDialog(
+      'Зашифрованная копия',
+      'Пароль копии',
+      '',
+      {
+        password: true,
+        hint: 'Копия шифруется форматом age (scrypt + ChaCha20-Poly1305). Без пароля восстановить её невозможно — сохраните его отдельно.',
+      },
+    );
+    if (!password) return;
+    const path = await pickSaveFile(['age'], `moneta-backup-${todayIso()}.age`);
+    if (!path) return;
+    await api.backupDatabaseEncrypted(path, password);
+    toast('Зашифрованная копия создана');
+  } catch (err) {
+    toast(err instanceof Error ? err.message : 'Не удалось создать зашифрованную копию');
+  }
+}
+
+/** Восстановление из зашифрованной копии: пароль запрашивается отдельно. */
+async function restoreEncryptedData(): Promise<void> {
+  try {
+    const path = await pickOpenFile(['age']);
+    if (!path) return;
+    const password = await promptDialog(
+      'Восстановление из зашифрованной копии',
+      'Пароль копии',
+      '',
+      { password: true },
+    );
+    if (!password) return;
+    const ok = await confirmDialog(
+      'Текущая база будет заменена данными из копии. Автоматическая страховочная копия текущей базы будет сохранена рядом с ней. Продолжить?',
+      'Восстановить',
+    );
+    if (!ok) return;
+    const preRestore = await api.restoreDatabaseEncrypted(path, password);
+    await refreshAll();
+    toast(`База восстановлена. Страховочная копия: ${preRestore}`);
+  } catch (err) {
+    toast(err instanceof Error ? err.message : 'Не удалось восстановить из зашифрованной копии');
+  }
+}
+
 // ---- Настройки ----
 
 async function editPin(): Promise<void> {
@@ -780,6 +827,8 @@ function bindEvents(): void {
   $('#importBankData').addEventListener('click', () => void importBankData());
   $('#backupData').addEventListener('click', () => void backupData());
   $('#restoreData').addEventListener('click', () => void restoreData());
+  $('#backupEncryptedData').addEventListener('click', () => void backupEncryptedData());
+  $('#restoreEncryptedData').addEventListener('click', () => void restoreEncryptedData());
   $('#updateCheck').addEventListener('click', () => void checkForUpdate({ manual: true }));
   $('#updateInstall').addEventListener('click', () => void installUpdate());
   $('#manageCategories').addEventListener('click', () => manageCategoriesDialog(() => void refreshAll()));

@@ -1794,7 +1794,13 @@ export function createMockHandlers(): Record<string, Handler> {
     backup_database: () => {
       throw new Error('В браузерном демо резервные копии недоступны — запустите приложение');
     },
+    backup_database_encrypted: () => {
+      throw new Error('В браузерном демо резервные копии недоступны — запустите приложение');
+    },
     restore_database: () => {
+      throw new Error('В браузерном демо восстановление недоступно — запустите приложение');
+    },
+    restore_database_encrypted: () => {
       throw new Error('В браузерном демо восстановление недоступно — запустите приложение');
     },
   };

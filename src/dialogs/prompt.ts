@@ -1,17 +1,33 @@
 /**
- * dialogs/prompt.ts — ввод одного значения (лимит бюджета).
+ * dialogs/prompt.ts — ввод одного значения (лимит бюджета, пароль копии).
  */
 
 import { openPanelModal } from './modal';
 import { escapeHtml } from '../ui';
 
-export function promptDialog(title: string, label: string, initial = ''): Promise<string | null> {
+/** Параметры поля ввода промпта. */
+export interface PromptOptions {
+  /** Скрывать ввод (пароль зашифрованной копии). */
+  password?: boolean;
+  /** Подсказка под полем. */
+  hint?: string;
+}
+
+export function promptDialog(
+  title: string,
+  label: string,
+  initial = '',
+  options: PromptOptions = {},
+): Promise<string | null> {
   return new Promise((resolve) => {
+    const inputType = options.password ? 'password' : 'text';
+    const hint = options.hint ? `<p class="dialog-text small">${escapeHtml(options.hint)}</p>` : '';
     const handle = openPanelModal(
       title,
       `<form id="promptForm">
          <label class="field-label" for="promptInput">${escapeHtml(label)}</label>
-         <input id="promptInput" class="dialog-input" type="text" inputmode="decimal" value="${escapeHtml(initial)}" autofocus>
+         <input id="promptInput" class="dialog-input" type="${inputType}" inputmode="${options.password ? 'text' : 'decimal'}" value="${escapeHtml(initial)}" autofocus>
+         ${hint}
          <div class="dialog-buttons">
            <button type="button" class="secondary-button" data-no>Отмена</button>
            <button type="submit" class="primary-button">Сохранить</button>

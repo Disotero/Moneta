@@ -664,6 +664,19 @@ pub fn backup_database(state: State<'_, AppState>, path: String) -> Result<(), E
     })
 }
 
+/// Создаёт зашифрованную резервную копию базы (формат age, парольная).
+/// Пароль нигде не сохраняется: без него копия не читается.
+#[tauri::command]
+pub fn backup_database_encrypted(
+    state: State<'_, AppState>,
+    path: String,
+    password: String,
+) -> Result<(), ErrorPayload> {
+    with_db(&state, |conn| {
+        backup::backup_encrypted_to(conn, std::path::Path::new(&path), &password)
+    })
+}
+
 /// Восстанавливает базу и перезапускает подключение: кеш страниц старого
 /// соединения не должен отдавать устаревшие данные после подмены содержимого.
 #[tauri::command]
@@ -674,6 +687,25 @@ pub fn restore_database(state: State<'_, AppState>, path: String) -> Result<Stri
         .lock()
         .map_err(|_| MonetaError::msg("База данных недоступна"))?;
     let report = backup::restore_from(&db_path, std::path::Path::new(&path))?;
+    *guard = moneta_core::migrations::open_and_migrate(&db_path)?;
+    Ok(report.pre_restore_backup.to_string_lossy().into_owned())
+}
+
+/// Восстанавливает базу из зашифрованной копии по паролю и перезапускает
+/// подключение. Неверный пароль отклоняется до записи в базу.
+#[tauri::command]
+pub fn restore_database_encrypted(
+    state: State<'_, AppState>,
+    path: String,
+    password: String,
+) -> Result<String, ErrorPayload> {
+    let db_path = state.db_path.clone();
+    let mut guard = state
+        .db
+        .lock()
+        .map_err(|_| MonetaError::msg("База данных недоступна"))?;
+    let report =
+        backup::restore_encrypted_from(&db_path, std::path::Path::new(&path), &password)?;
     *guard = moneta_core::migrations::open_and_migrate(&db_path)?;
     Ok(report.pre_restore_backup.to_string_lossy().into_owned())
 }

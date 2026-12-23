@@ -192,7 +192,9 @@ fn main() {
             commands::import_bank_csv_preview,
             commands::import_csv_apply,
             commands::backup_database,
+            commands::backup_database_encrypted,
             commands::restore_database,
+            commands::restore_database_encrypted,
             commands::app_version,
         ])
         .run(tauri::generate_context!())

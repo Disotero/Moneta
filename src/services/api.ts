@@ -652,8 +652,16 @@ export const api = {
   backupDatabase(path: string): Promise<void> {
     return call('backup_database', { path });
   },
+  /** Зашифрованная копия с паролем (age): без пароля не читается. */
+  backupDatabaseEncrypted(path: string, password: string): Promise<void> {
+    return call('backup_database_encrypted', { path, password });
+  },
   restoreDatabase(path: string): Promise<string> {
     return call('restore_database', { path });
+  },
+  /** Восстановление из зашифрованной копии по паролю. */
+  restoreDatabaseEncrypted(path: string, password: string): Promise<string> {
+    return call('restore_database_encrypted', { path, password });
   },
 
   // Прочее

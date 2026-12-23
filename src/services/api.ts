@@ -441,6 +441,86 @@ export interface Forecast {
   large_payments: LargePayment[];
 }
 
+
+// ---- Сценарии финансового моделирования ----
+
+export interface SavingsScenarioInput {
+  goal_amount_rubles: string;
+  initial_amount_rubles: string;
+  monthly_deposit_rubles: string;
+  deadline?: string | null;
+}
+
+export interface SavingsScenarioResult {
+  goal_minor: number;
+  initial_minor: number;
+  monthly_minor: number;
+  months_needed: number;
+  reach_date: string;
+  required_monthly_minor: number | null;
+  short_by_minor: number | null;
+}
+
+export interface RepaymentPlan {
+  months: number;
+  total_interest_minor: number;
+  end_date: string;
+}
+
+export interface EarlyRepaymentInput {
+  debt_id: number;
+  extra_payment_rubles: string;
+}
+
+export interface EarlyRepaymentResult {
+  debt_name: string;
+  remaining_minor: number;
+  annual_rate_percent: number;
+  payment_minor: number;
+  extra_minor: number;
+  baseline: RepaymentPlan;
+  with_extra: RepaymentPlan;
+  interest_saved_minor: number;
+  months_saved: number;
+  warning: string | null;
+}
+
+export interface PurchaseScenarioInput {
+  price_rubles: string;
+  target_savings_rubles: string;
+  date: string;
+  monthly_deposit_rubles: string;
+}
+
+export interface PurchaseScenarioResult {
+  price_minor: number;
+  target_minor: number;
+  monthly_minor: number;
+  purchase_date: string;
+  months_left: number;
+  saved_by_date_minor: number;
+  short_by_minor: number;
+  required_monthly_minor: number;
+  actual_monthly_savings_minor: number;
+  feasible: boolean;
+}
+
+export interface ExpenseChangeInput {
+  category_id: number;
+  change_percent: number;
+  months: number;
+}
+
+export interface ExpenseChangeResult {
+  category_name: string;
+  icon: string;
+  color: string;
+  category_avg_monthly_minor: number;
+  new_monthly_minor: number;
+  monthly_delta_minor: number;
+  total_delta_minor: number;
+}
+
 export interface ImportPreview {
   valid_rows: {
     tx_type: TxType;
@@ -669,6 +749,20 @@ export const api = {
   /** Прогноз остатков на горизонт дней. */
   forecastDays(days: number): Promise<Forecast> {
     return call('forecast_days', { days });
+  },
+
+  // Сценарии (читают реальные данные, ничего не пишут)
+  scenarioSavings(input: SavingsScenarioInput): Promise<SavingsScenarioResult> {
+    return call('scenario_savings', { input });
+  },
+  scenarioEarlyRepayment(input: EarlyRepaymentInput): Promise<EarlyRepaymentResult> {
+    return call('scenario_early_repayment', { input });
+  },
+  scenarioPurchase(input: PurchaseScenarioInput): Promise<PurchaseScenarioResult> {
+    return call('scenario_purchase', { input });
+  },
+  scenarioExpenseChange(input: ExpenseChangeInput): Promise<ExpenseChangeResult> {
+    return call('scenario_expense_change', { input });
   },
 
   // Цели накоплений

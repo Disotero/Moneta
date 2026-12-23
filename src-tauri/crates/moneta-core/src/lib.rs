@@ -18,6 +18,7 @@ pub mod goals;
 pub mod migrations;
 pub mod planned;
 pub mod recurring;
+pub mod scenarios;
 pub mod security;
 pub mod settings;
 pub mod transactions;

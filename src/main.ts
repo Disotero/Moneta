@@ -828,6 +828,9 @@ function bindEvents(): void {
   $('#importData').addEventListener('click', () => void importData());
   $('#importBankData').addEventListener('click', () => void importBankData());
   $('#addPlanned').addEventListener('click', () => void openPlannedDialog());
+  $('#scenariosBtn').addEventListener('click', () => {
+    import('./dialogs/scenarios').then((m) => m.scenariosDialog());
+  });
   $$('#calendarPeriod button').forEach((b) =>
     b.addEventListener('click', () => {
       const raw = (b as HTMLElement).dataset.days;

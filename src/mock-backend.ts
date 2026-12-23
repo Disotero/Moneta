@@ -35,6 +35,15 @@ import type {
   CalendarResult,
   Forecast,
   ForecastDay,
+  SavingsScenarioInput,
+  SavingsScenarioResult,
+  EarlyRepaymentInput,
+  EarlyRepaymentResult,
+  RepaymentPlan,
+  PurchaseScenarioInput,
+  PurchaseScenarioResult,
+  ExpenseChangeInput,
+  ExpenseChangeResult,
 } from './services/api';
 
 /** Парсит ставку «12.5» в сотые доли процента (мок). */
@@ -727,6 +736,50 @@ function mockForecast(db: MockDb, today: string, horizonDays: number): Forecast 
     free_after_mandatory_rubles: (startBalance - totalExpense) / 100,
     large_payments: large,
   };
+}
+
+function daysBetweenIso(a: string, b: string): number {
+  const [ay, am, ad] = a.split('-').map(Number);
+  const [by, bm, bd] = b.split('-').map(Number);
+  return Math.round((Date.UTC(by!, (bm ?? 1) - 1, bd!) - Date.UTC(ay!, (am ?? 1) - 1, ad!)) / 86_400_000);
+}
+
+function simulateRepaymentMock(remaining: number, rateBp: number, payment: number, today: string): RepaymentPlan {
+  let balance = remaining;
+  let totalInterest = 0;
+  let months = 0;
+  while (balance > 0 && months < 360) {
+    const interest = Math.floor((balance * rateBp) / 120_000);
+    totalInterest += interest;
+    const toPrincipal = payment - interest;
+    if (toPrincipal <= 0) {
+      return { months: -1, total_interest_minor: totalInterest, end_date: today };
+    }
+    balance -= toPrincipal;
+    months += 1;
+  }
+  return { months, total_interest_minor: totalInterest, end_date: shiftIsoMock(today, months * 30) };
+}
+
+function averageMonthlySavingsMock(db: MockDb): number {
+  const today = todayIso();
+  const thisMonth = today.slice(0, 7);
+  const prevTotal = Number(thisMonth.slice(0, 4)) * 12 + Number(thisMonth.slice(5, 7)) - 1;
+  let sum = 0;
+  for (let back = 1; back <= 3; back += 1) {
+    const total = prevTotal - back;
+    const year = Math.floor(total / 12);
+    const month = ((total % 12) + 12) % 12 + 1;
+    const from = `${year}-${String(month).padStart(2, '0')}-01`;
+    const to = `${year}-${String(month).padStart(2, '0')}-${daysInMonth(year, month)}`;
+    const inPeriod = db.transactions.filter((t) => t.date >= from && t.date <= to);
+    const net = inPeriod.reduce(
+      (s, t) => s + (t.type === 'income' ? t.amount_minor : -t.amount_minor),
+      0,
+    );
+    sum += net;
+  }
+  return Math.floor(sum / 3);
 }
 
 interface RecurringTransactionDto {
@@ -1719,6 +1772,134 @@ export function createMockHandlers(): Record<string, Handler> {
     forecast_days: ({ days }) => {
       const today = todayIso();
       return mockForecast(db, today, Number(days ?? 30));
+    },
+
+    // ---------- Сценарии (мок): те же формулы, что scenarios.rs ----------
+
+    scenario_savings: ({ input }) => {
+      const inp = input as SavingsScenarioInput;
+      const goal = minorFromRubles(inp.goal_amount_rubles);
+      const initial = minorFromRubles(inp.initial_amount_rubles);
+      const monthly = minorFromRubles(inp.monthly_deposit_rubles);
+      if (goal <= 0) throw new Error('Цель должна быть больше нуля');
+      if (initial >= goal) throw new Error('Начальная сумма уже не меньше цели: сценарий не нужен');
+      const months = monthly > 0 ? Math.ceil((goal - initial) / monthly) : 0;
+      const today = todayIso();
+      const reach = shiftIsoMock(today, months * 30);
+      let required: number | null = null;
+      let shortBy: number | null = null;
+      if (inp.deadline) {
+        const daysLeft = Math.max(0, daysBetweenIso(today, inp.deadline));
+        const monthsLeft = Math.max(1, Math.ceil(daysLeft / 30));
+        required = Math.ceil((goal - initial) / monthsLeft);
+        shortBy = Math.max(0, goal - (initial + monthly * monthsLeft));
+      }
+      const result: SavingsScenarioResult = {
+        goal_minor: goal,
+        initial_minor: initial,
+        monthly_minor: monthly,
+        months_needed: months,
+        reach_date: reach,
+        required_monthly_minor: required,
+        short_by_minor: shortBy,
+      };
+      return result;
+    },
+
+    scenario_early_repayment: ({ input }) => {
+      const inp = input as EarlyRepaymentInput;
+      const extra = minorFromRubles(inp.extra_payment_rubles);
+      const debt = db.debts.find((d) => d.id === inp.debt_id);
+      if (!debt) throw new Error('Запись не найдена');
+      if (debt.kind !== 'bank_credit' && debt.kind !== 'personal_debt') {
+        throw new Error('Досрочное погашение моделируется для кредита или личного долга');
+      }
+      if (debt.status !== 'active') throw new Error('Запись уже завершена или в архиве');
+      const remaining = debtRemaining(db, debt);
+      if (remaining <= 0) throw new Error('Долг уже погашен');
+      const payment = debt.payment_minor ?? Math.floor(remaining / 12);
+      const today = todayIso();
+      const baseline = simulateRepaymentMock(remaining, debt.annual_rate_bp, payment, today);
+      const withExtra = simulateRepaymentMock(remaining, debt.annual_rate_bp, payment + extra, today);
+      const failed = baseline.months < 0 || withExtra.months < 0;
+      const result: EarlyRepaymentResult = {
+        debt_name: debt.name,
+        remaining_minor: remaining,
+        annual_rate_percent: debt.annual_rate_bp / 100,
+        payment_minor: payment,
+        extra_minor: extra,
+        baseline,
+        with_extra: withExtra,
+        interest_saved_minor: failed ? 0 : baseline.total_interest_minor - withExtra.total_interest_minor,
+        months_saved: failed ? 0 : baseline.months - withExtra.months,
+        warning: baseline.months < 0
+          ? 'Обязательного платежа не хватает даже на проценты: долг не погасится. Увеличьте платёж в карточке записи.'
+          : null,
+      };
+      return result;
+    },
+
+    scenario_purchase: ({ input }) => {
+      const inp = input as PurchaseScenarioInput;
+      const price = minorFromRubles(inp.price_rubles);
+      const target = minorFromRubles(inp.target_savings_rubles);
+      const monthly = minorFromRubles(inp.monthly_deposit_rubles);
+      if (price <= 0) throw new Error('Стоимость должна быть больше нуля');
+      const today = todayIso();
+      if (inp.date <= today) throw new Error('Дата покупки должна быть в будущем');
+      const monthsLeft = Math.max(1, Math.ceil(daysBetweenIso(today, inp.date) / 30));
+      const saved = monthly * monthsLeft;
+      const actual = averageMonthlySavingsMock(db);
+      const result: PurchaseScenarioResult = {
+        price_minor: price,
+        target_minor: target,
+        monthly_minor: monthly,
+        purchase_date: inp.date,
+        months_left: monthsLeft,
+        saved_by_date_minor: saved,
+        short_by_minor: Math.max(0, target - saved),
+        required_monthly_minor: Math.ceil(target / monthsLeft),
+        actual_monthly_savings_minor: actual,
+        feasible: target - saved <= 0,
+      };
+      return result;
+    },
+
+    scenario_expense_change: ({ input }) => {
+      const inp = input as ExpenseChangeInput;
+      if (inp.change_percent === 0 || inp.change_percent < -100 || inp.change_percent > 500) {
+        throw new Error('Изменение задаётся в процентах от −100 до 500 и не равно нулю');
+      }
+      if (inp.months < 1 || inp.months > 24) throw new Error('Горизонт оценки — от 1 до 24 месяцев');
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      const today = todayIso();
+      const thisMonth = today.slice(0, 7);
+      const prevTotal = Number(thisMonth.slice(0, 4)) * 12 + Number(thisMonth.slice(5, 7)) - 1;
+      let sum = 0;
+      for (let back = 1; back <= 3; back += 1) {
+        const total = prevTotal - back;
+        const year = Math.floor(total / 12);
+        const month = ((total % 12) + 12) % 12 + 1;
+        const from = `${year}-${String(month).padStart(2, '0')}-01`;
+        const to = `${year}-${String(month).padStart(2, '0')}-${daysInMonth(year, month)}`;
+        const inPeriod = db.transactions.filter(
+          (t) => t.type === 'expense' && t.category_id === cat.id && t.date >= from && t.date <= to,
+        );
+        sum += inPeriod.reduce((s, t) => s + t.amount_minor, 0);
+      }
+      const avg = Math.floor(sum / 3);
+      const delta = Math.floor((avg * inp.change_percent) / 100);
+      const result: ExpenseChangeResult = {
+        category_name: cat.name,
+        icon: cat.icon,
+        color: cat.color,
+        category_avg_monthly_minor: avg,
+        new_monthly_minor: avg + delta,
+        monthly_delta_minor: delta,
+        total_delta_minor: delta * inp.months,
+      };
+      return result;
     },
 
     // ---------- Цели накоплений (мок) ----------

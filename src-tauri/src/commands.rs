@@ -434,6 +434,49 @@ pub fn forecast_days(
     with_db(&state, |conn| moneta_core::forecast::forecast(conn, &today, horizon))
 }
 
+// ---------- Сценарии финансового моделирования ----------
+
+/// Сценарий накопления к цели.
+#[tauri::command]
+pub fn scenario_savings(
+    input: moneta_core::scenarios::SavingsScenarioInput,
+) -> Result<moneta_core::scenarios::SavingsScenarioResult, ErrorPayload> {
+    moneta_core::scenarios::savings_scenario(&input).map_err(ErrorPayload::from)
+}
+
+/// Сценарий досрочного погашения кредита или личного долга.
+#[tauri::command]
+pub fn scenario_early_repayment(
+    state: State<'_, AppState>,
+    input: moneta_core::scenarios::EarlyRepaymentInput,
+) -> Result<moneta_core::scenarios::EarlyRepaymentResult, ErrorPayload> {
+    with_db(&state, |conn| {
+        moneta_core::scenarios::early_repayment_scenario(conn, &input)
+    })
+}
+
+/// Сценарий планирования крупной покупки.
+#[tauri::command]
+pub fn scenario_purchase(
+    state: State<'_, AppState>,
+    input: moneta_core::scenarios::PurchaseScenarioInput,
+) -> Result<moneta_core::scenarios::PurchaseScenarioResult, ErrorPayload> {
+    with_db(&state, |conn| {
+        moneta_core::scenarios::purchase_scenario(conn, &input)
+    })
+}
+
+/// Сценарий изменения расходов по категории.
+#[tauri::command]
+pub fn scenario_expense_change(
+    state: State<'_, AppState>,
+    input: moneta_core::scenarios::ExpenseChangeInput,
+) -> Result<moneta_core::scenarios::ExpenseChangeResult, ErrorPayload> {
+    with_db(&state, |conn| {
+        moneta_core::scenarios::expense_change_scenario(conn, &input)
+    })
+}
+
 // ---------- Повторяющиеся операции ----------
 
 #[tauri::command]

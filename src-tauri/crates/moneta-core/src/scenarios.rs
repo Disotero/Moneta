@@ -468,7 +468,7 @@ mod tests {
             deadline: Some("2027-10-01".into()),
         };
         let result = savings_scenario(&input).unwrap();
-        assert_eq!(result.required_monthly_minor, Some(8_000_000 / 10 * 1));
+        assert_eq!(result.required_monthly_minor, Some(800_000));
         assert_eq!(result.short_by_minor, Some(0));
 
         // Некорректный вход отклоняется.

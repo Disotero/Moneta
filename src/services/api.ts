@@ -355,6 +355,92 @@ export interface BudgetCopyResult {
   category_limits_copied: number;
 }
 
+// ---- Запланированные операции и календарь ----
+
+/** Производный статус запланированной операции для интерфейса. */
+export type PlannedStatus = 'planned' | 'due' | 'overdue' | 'done' | 'cancelled';
+
+export interface PlannedOperation {
+  id: number;
+  type: TxType;
+  title: string;
+  category_id: number;
+  category_name: string;
+  icon: string;
+  color: string;
+  account_id: number | null;
+  account_name: string | null;
+  amount_minor: number;
+  amount_rubles: number;
+  due_date: string;
+  note: string;
+  /** planned | done | cancelled (в базе). */
+  status: 'planned' | 'done' | 'cancelled';
+  /** planned | due | overdue | done | cancelled (для интерфейса). */
+  effective_status: PlannedStatus;
+  transaction_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PlannedInput {
+  type: TxType;
+  title: string;
+  category_id: number;
+  amount_rubles: string;
+  account_id?: number | null;
+  due_date: string;
+  note?: string;
+}
+
+export interface CalendarEntry {
+  date: string;
+  kind: 'income' | 'expense' | 'info';
+  source: 'planned' | 'recurring' | 'debt' | 'goal';
+  source_id: number;
+  title: string;
+  category_id: number | null;
+  amount_minor: number;
+  amount_rubles: number;
+  status: string;
+}
+
+export interface CalendarResult {
+  from: string;
+  to: string;
+  entries: CalendarEntry[];
+}
+
+export interface ForecastDay {
+  date: string;
+  income_minor: number;
+  expense_minor: number;
+  end_balance_minor: number;
+  end_balance_rubles: number;
+}
+
+export interface LargePayment {
+  date: string;
+  title: string;
+  amount_minor: number;
+  amount_rubles: number;
+}
+
+export interface Forecast {
+  start_balance_minor: number;
+  start_balance_rubles: number;
+  horizon_days: number;
+  days: ForecastDay[];
+  min_balance_minor: number;
+  min_balance_date: string;
+  deficit_date: string | null;
+  total_income_minor: number;
+  total_expense_minor: number;
+  free_after_mandatory_minor: number;
+  free_after_mandatory_rubles: number;
+  large_payments: LargePayment[];
+}
+
 export interface ImportPreview {
   valid_rows: {
     tx_type: TxType;
@@ -554,6 +640,35 @@ export const api = {
   },
   applyRecurringNow(): Promise<number> {
     return call('apply_recurring_now');
+  },
+
+  // Запланированные операции и календарь
+  listPlanned(): Promise<PlannedOperation[]> {
+    return call('list_planned');
+  },
+  createPlanned(input: PlannedInput): Promise<PlannedOperation> {
+    return call('create_planned', { input });
+  },
+  updatePlanned(id: number, input: PlannedInput): Promise<PlannedOperation> {
+    return call('update_planned', { id, input });
+  },
+  deletePlanned(id: number): Promise<boolean> {
+    return call('delete_planned', { id });
+  },
+  setPlannedStatus(id: number, status: 'planned' | 'cancelled'): Promise<PlannedOperation> {
+    return call('set_planned_status', { id, status });
+  },
+  /** Подтверждение: создаёт фактическую операцию с датой сегодня. */
+  confirmPlanned(id: number): Promise<PlannedOperation> {
+    return call('confirm_planned', { id });
+  },
+  /** Финансовый календарь за период. */
+  calendarRange(dateFrom: string, dateTo: string): Promise<CalendarResult> {
+    return call('calendar_range', { dateFrom, dateTo });
+  },
+  /** Прогноз остатков на горизонт дней. */
+  forecastDays(days: number): Promise<Forecast> {
+    return call('forecast_days', { days });
   },
 
   // Цели накоплений

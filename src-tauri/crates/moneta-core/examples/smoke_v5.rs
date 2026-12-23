@@ -65,7 +65,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let conn = migrations::open_and_migrate(&path)?;
     let version: i64 = conn.query_row("PRAGMA user_version;", [], |r| r.get(0))?;
     println!("Схема после обновления: v{version}");
-    assert_eq!(version, 5);
+    // Схема растёт вместе с приложением: пример проверяет, что база v4
+    // доезжает до текущей версии без потери данных.
+    assert_eq!(version, migrations::SCHEMA_VERSION as i64);
     let backups = std::fs::read_dir(dir.path())?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().contains(".backup-v4-"))

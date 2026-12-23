@@ -124,6 +124,18 @@
       <button class="primary-button wide" id="transactionsAdd"><i data-lucide="plus"></i> Новая операция</button>
     </section>
 
+    <section class="page" id="page-calendar">
+      <div class="page-heading"><div><p class="eyebrow">ЧТО ПРЕДСТОИТ</p><h1>Календарь</h1></div><div class="heading-actions"><button class="primary-button" id="addPlanned"><i data-lucide="calendar-plus"></i> Запланировать</button></div></div>
+      <div class="segmented" id="calendarPeriod">
+        <button data-days="month">Месяц</button><button class="selected" data-days="30">30 дней</button><button data-days="60">60 дней</button><button data-days="90">90 дней</button>
+      </div>
+      <div id="calendarForecast"></div>
+      <section class="section-block">
+        <div class="section-title-row"><h2>События</h2><span class="muted small" id="calendarRangeCaption"></span></div>
+        <div class="calendar-entries" id="calendarEntries"></div>
+      </section>
+    </section>
+
     <section class="page" id="page-budget">
       <div class="page-heading"><div><p class="eyebrow">КОНТРОЛЬ РАСХОДОВ</p><h1>Бюджет</h1></div><div class="heading-actions"><button class="period-button" id="budgetMonth" title="Выбрать месяц бюджета"><span></span><i data-lucide="calendar-days"></i></button><button class="icon-button subtle" id="editBudget" title="Изменить бюджет"><i data-lucide="pencil"></i></button></div></div>
       <article class="panel budget-total">
@@ -174,6 +186,7 @@
       <button class="nav-item" data-page="analytics"><i data-lucide="chart-no-axes-combined"></i><span>Аналитика</span></button>
       <button class="nav-item" data-page="transactions"><i data-lucide="receipt-text"></i><span>Операции</span></button>
       <button class="nav-add" id="navAdd" aria-label="Добавить операцию"><i data-lucide="plus"></i></button>
+      <button class="nav-item" data-page="calendar"><i data-lucide="calendar-days"></i><span>Календарь</span></button>
       <button class="nav-item" data-page="budget"><i data-lucide="wallet"></i><span>Бюджет</span></button>
       <button class="nav-item active" data-page="home"><i data-lucide="house"></i><span>Главная</span></button>
     </nav>

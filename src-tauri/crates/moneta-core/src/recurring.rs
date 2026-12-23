@@ -268,7 +268,13 @@ pub fn advance_date(date: &str, frequency: &str) -> MonetaResult<String> {
 
 /// Сдвигает дату с «якорным» днём месяца/года: правило, созданное на 31-е
 /// число, после короткого февраля снова списывается 31-го, а не 28-го.
-fn advance_anchored(date: &str, frequency: &str, anchor_day: Option<u32>) -> MonetaResult<String> {
+/// Публично: финансовый календарь и прогноз перебирают будущие даты
+/// правил с тем же якорем.
+pub fn advance_anchored(
+    date: &str,
+    frequency: &str,
+    anchor_day: Option<u32>,
+) -> MonetaResult<String> {
     match frequency {
         "daily" => Ok(crate::analytics::date_from_epoch(
             crate::analytics::days_from_epoch(date)? + 1,

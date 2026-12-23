@@ -29,6 +29,12 @@ import type {
   TxType,
   DebtInput,
   DebtPaymentInput,
+  PlannedOperation,
+  PlannedInput,
+  CalendarEntry,
+  CalendarResult,
+  Forecast,
+  ForecastDay,
 } from './services/api';
 
 /** Парсит ставку «12.5» в сотые доли процента (мок). */
@@ -123,6 +129,21 @@ interface MockRecurring {
   updated_at: string;
 }
 
+interface MockPlanned {
+  id: number;
+  type: TxType;
+  title: string;
+  category_id: number;
+  account_id: number | null;
+  amount_minor: number;
+  due_date: string;
+  note: string;
+  status: 'planned' | 'done' | 'cancelled';
+  transaction_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
 interface MockAccount {
   id: number;
   name: string;
@@ -205,6 +226,7 @@ interface MockDb {
   transfers: MockTransfer[];
   debts: MockDebt[];
   debtPayments: MockDebtPayment[];
+  planned: MockPlanned[];
   budgets: Record<string, number>; // month -> total_limit_minor
   categoryBudgets: Record<string, number>; // "categoryId|month" -> amount
   settings: AppSettings;
@@ -264,6 +286,8 @@ function loadDb(): MockDb {
     // Мок версии до долгов/вкладов (схема v4).
     if (!Array.isArray(db.debts)) db.debts = [];
     if (!Array.isArray(db.debtPayments)) db.debtPayments = [];
+    // Мок версии до запланированных операций (схема v6).
+    if (!Array.isArray(db.planned)) db.planned = [];
       if (typeof db.pin !== 'string') db.pin = null;
       // Мок версии до счетов: добавляем стартовые счета и относим историю
       // к первому из них — так же, как миграция v3 в настоящей базе.
@@ -295,6 +319,7 @@ function loadDb(): MockDb {
     transactions: [],
     recurring: [],
     goals: [],
+    planned: [],
     accounts: defaultAccounts(),
     transfers: [],
     debts: [],
@@ -400,6 +425,307 @@ function recurringDto(db: MockDb, r: MockRecurring): RecurringTransactionDto {
     is_active: r.is_active,
     created_at: r.created_at,
     updated_at: r.updated_at,
+  };
+}
+
+function plannedDto(db: MockDb, p: MockPlanned): PlannedOperation {
+  const cat = db.categories.find((c) => c.id === p.category_id);
+  const account = p.account_id != null ? db.accounts.find((a) => a.id === p.account_id) : undefined;
+  const today = todayIso();
+  const effective =
+    p.status !== 'planned'
+      ? p.status
+      : p.due_date < today
+        ? 'overdue'
+        : p.due_date === today
+          ? 'due'
+          : 'planned';
+  return {
+    id: p.id,
+    type: p.type,
+    title: p.title,
+    category_id: p.category_id,
+    category_name: cat?.name ?? '?',
+    icon: cat?.icon ?? 'ellipsis',
+    color: cat?.color ?? 'green',
+    account_id: p.account_id ?? null,
+    account_name: account?.name ?? null,
+    amount_minor: p.amount_minor,
+    amount_rubles: p.amount_minor / 100,
+    due_date: p.due_date,
+    note: p.note,
+    status: p.status,
+    effective_status: effective as PlannedOperation['effective_status'],
+    transaction_id: p.transaction_id,
+    created_at: p.created_at,
+    updated_at: p.updated_at,
+  };
+}
+
+function isoOfMock(dt: Date): string {
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getDate()).padStart(2, '0');
+  return `${dt.getFullYear()}-${mm}-${dd}`;
+}
+
+function shiftIsoMock(date: string, delta: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  const dt = new Date(y!, (m ?? 1) - 1, d! + delta);
+  return isoOfMock(dt);
+}
+
+function nextMonthPaymentMock(date: string, paymentDay: number): string {
+  const [y, m] = date.split('-').map(Number);
+  let ny = y!;
+  let nm = (m ?? 1) + 1;
+  if (nm > 12) {
+    nm = 1;
+    ny += 1;
+  }
+  const day = Math.min(Math.max(1, paymentDay), daysInMonth(ny, nm));
+  return `${ny}-${String(nm).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** Календарь: запланированные + будущие регулярные + платежи долгов + дедлайны целей. */
+function mockCalendar(db: MockDb, from: string, to: string, today: string): CalendarResult {
+  const entries: CalendarEntry[] = [];
+
+  for (const p of db.planned) {
+    if (p.due_date < from || p.due_date > to) continue;
+    const dto = plannedDto(db, p);
+    entries.push({
+      date: p.due_date,
+      kind: p.type,
+      source: 'planned',
+      source_id: p.id,
+      title: p.title || dto.category_name,
+      category_id: p.category_id,
+      amount_minor: p.amount_minor,
+      amount_rubles: p.amount_minor / 100,
+      status: dto.effective_status,
+    });
+  }
+
+  for (const rule of db.recurring) {
+    if (!rule.is_active) continue;
+    let next = rule.next_date;
+    while (next <= today) {
+      next = advanceMockDate(next, rule.frequency, Number(rule.start_date.slice(8, 10)));
+    }
+    for (let i = 0; i < 64 && next <= to; i += 1) {
+      const cat = db.categories.find((c) => c.id === rule.category_id);
+      entries.push({
+        date: next,
+        kind: rule.type,
+        source: 'recurring',
+        source_id: rule.id,
+        title: rule.note || cat?.name || '?',
+        category_id: rule.category_id,
+        amount_minor: rule.amount_minor,
+        amount_rubles: rule.amount_minor / 100,
+        status: 'scheduled',
+      });
+      next = advanceMockDate(next, rule.frequency, Number(rule.start_date.slice(8, 10)));
+    }
+  }
+
+  for (const debt of db.debts) {
+    if (debt.status !== 'active') continue;
+    const kind =
+      debt.kind === 'bank_credit' || debt.kind === 'personal_debt'
+        ? 'expense'
+        : debt.kind === 'receivable'
+          ? 'income'
+          : null;
+    if (!kind || debt.payment_day == null) continue;
+    const lastPayment = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'payment')
+      .map((p) => p.payment_date)
+      .sort()
+      .pop();
+    let date: string = nextPaymentDateMock(lastPayment ?? debt.start_date, debt.payment_day);
+    for (let i = 0; i < 12 && date <= to; i += 1) {
+      const remaining = debtRemaining(db, debt);
+      if (date >= from && remaining > 0) {
+        entries.push({
+          date,
+          kind,
+          source: 'debt',
+          source_id: debt.id,
+          title: `Платёж: ${debt.name}`,
+          category_id: null,
+          amount_minor: debt.payment_minor ?? remaining,
+          amount_rubles: (debt.payment_minor ?? remaining) / 100,
+          status: 'scheduled',
+        });
+      }
+      date = nextMonthPaymentMock(date, debt.payment_day);
+    }
+  }
+
+  for (const goal of db.goals) {
+    if (!goal.deadline || goal.deadline < from || goal.deadline > to) continue;
+    entries.push({
+      date: goal.deadline,
+      kind: 'info',
+      source: 'goal',
+      source_id: goal.id,
+      title: `Дедлайн цели: ${goal.name}`,
+      category_id: null,
+      amount_minor: Math.max(0, goal.target_minor - goal.saved_minor),
+      amount_rubles: Math.max(0, goal.target_minor - goal.saved_minor) / 100,
+      status: 'deadline',
+    });
+  }
+
+  entries.sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind) || a.source.localeCompare(b.source));
+  return { from, to, entries };
+}
+
+function debtRemaining(db: MockDb, debt: MockDebt): number {
+  if (debt.kind === 'deposit') {
+    const topups = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'topup')
+      .reduce((s, p) => s + p.principal_part_minor, 0);
+    const interest = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'interest')
+      .reduce((s, p) => s + p.interest_part_minor, 0);
+    const withdrawn = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'withdrawal')
+      .reduce((s, p) => s + p.withdrawal_part_minor, 0);
+    return Math.max(0, topups + interest - withdrawn);
+  }
+  const paid = db.debtPayments
+    .filter((p) => p.debt_id === debt.id && p.payment_type === 'payment')
+    .reduce((s, p) => s + p.principal_part_minor, 0);
+  return Math.max(0, debt.principal_minor - paid);
+}
+
+function mockAccountBalance(db: MockDb, accountId: number): number {
+  const tx = db.transactions
+    .filter((t) => t.account_id === accountId)
+    .reduce((s, t) => s + (t.type === 'income' ? t.amount_minor : -t.amount_minor), 0);
+  const transfersIn = db.transfers
+    .filter((t) => t.to_account_id === accountId)
+    .reduce((s, t) => s + t.amount_minor, 0);
+  const transfersOut = db.transfers
+    .filter((t) => t.from_account_id === accountId)
+    .reduce((s, t) => s + t.amount_minor, 0);
+  const debtDelta = db.debtPayments
+    .filter((p) => p.account_id === accountId)
+    .reduce((s, p) => s + p.account_delta_minor, 0);
+  return tx + transfersIn - transfersOut + debtDelta;
+}
+
+/** Прогноз остатков (мок): та же логика, что forecast.rs. */
+function mockForecast(db: MockDb, today: string, horizonDays: number): Forecast {
+  const horizon = Math.min(Math.max(1, horizonDays), 365);
+  const to = shiftIsoMock(today, horizon - 1);
+  const startBalance = db.accounts
+    .filter((a) => !a.is_archived)
+    .reduce((s, a) => s + mockAccountBalance(db, a.id), 0);
+
+  interface Event { date: string; kind: TxType; title: string; amount: number }
+  const events: Event[] = [];
+
+  for (const rule of db.recurring) {
+    if (!rule.is_active) continue;
+    let next = rule.next_date;
+    while (next <= today) {
+      next = advanceMockDate(next, rule.frequency, Number(rule.start_date.slice(8, 10)));
+    }
+    const cat = db.categories.find((c) => c.id === rule.category_id);
+    for (let i = 0; i < 64 && next <= to; i += 1) {
+      events.push({
+        date: next,
+        kind: rule.type,
+        title: rule.note || cat?.name || '?',
+        amount: rule.amount_minor,
+      });
+      next = advanceMockDate(next, rule.frequency, Number(rule.start_date.slice(8, 10)));
+    }
+  }
+  for (const p of db.planned) {
+    if (p.status !== 'planned' || p.due_date > to) continue;
+    const cat = db.categories.find((c) => c.id === p.category_id);
+    events.push({
+      date: p.due_date,
+      kind: p.type,
+      title: p.title || cat?.name || '?',
+      amount: p.amount_minor,
+    });
+  }
+  for (const debt of db.debts) {
+    if (debt.status !== 'active') continue;
+    const kind =
+      debt.kind === 'bank_credit' || debt.kind === 'personal_debt'
+        ? 'expense'
+        : debt.kind === 'receivable'
+          ? 'income'
+          : null;
+    if (!kind || debt.payment_day == null) continue;
+    const lastPayment = db.debtPayments
+      .filter((p) => p.debt_id === debt.id && p.payment_type === 'payment')
+      .map((p) => p.payment_date)
+      .sort()
+      .pop();
+    let date: string = nextPaymentDateMock(lastPayment ?? debt.start_date, debt.payment_day);
+    for (let i = 0; i < 12 && date <= to; i += 1) {
+      const remaining = debtRemaining(db, debt);
+      if (remaining > 0) {
+        events.push({
+          date,
+          kind,
+          title: `Платёж: ${debt.name}`,
+          amount: debt.payment_minor ?? remaining,
+        });
+      }
+      date = nextMonthPaymentMock(date, debt.payment_day);
+    }
+  }
+
+  const days: ForecastDay[] = [];
+  let balance = startBalance;
+  let minBalance = Number.MAX_SAFE_INTEGER;
+  let minDate = today;
+  let deficitDate: string | null = null;
+  let totalIncome = 0;
+  let totalExpense = 0;
+  for (let offset = 0; offset < horizon; offset += 1) {
+    const date = shiftIsoMock(today, offset);
+    const dayEvents = events.filter((e) => e.date === date);
+    const income = dayEvents.filter((e) => e.kind === 'income').reduce((s, e) => s + e.amount, 0);
+    const expense = dayEvents.filter((e) => e.kind === 'expense').reduce((s, e) => s + e.amount, 0);
+    balance = balance + income - expense;
+    totalIncome += income;
+    totalExpense += expense;
+    if (balance < minBalance) {
+      minBalance = balance;
+      minDate = date;
+    }
+    if (balance < 0 && deficitDate === null) deficitDate = date;
+    days.push({ date, income_minor: income, expense_minor: expense, end_balance_minor: balance, end_balance_rubles: balance / 100 });
+  }
+
+  const large = events
+    .filter((e) => e.kind === 'expense')
+    .sort((a, b) => b.amount - a.amount || a.date.localeCompare(b.date))
+    .slice(0, 5)
+    .map((e) => ({ date: e.date, title: e.title, amount_minor: e.amount, amount_rubles: e.amount / 100 }));
+
+  return {
+    start_balance_minor: startBalance,
+    start_balance_rubles: startBalance / 100,
+    horizon_days: horizon,
+    days,
+    min_balance_minor: minBalance === Number.MAX_SAFE_INTEGER ? startBalance : minBalance,
+    min_balance_date: minDate,
+    deficit_date: deficitDate,
+    total_income_minor: totalIncome,
+    total_expense_minor: totalExpense,
+    free_after_mandatory_minor: startBalance - totalExpense,
+    free_after_mandatory_rubles: (startBalance - totalExpense) / 100,
+    large_payments: large,
   };
 }
 
@@ -1272,6 +1598,127 @@ export function createMockHandlers(): Record<string, Handler> {
       }
       saveDb(db);
       return created;
+    },
+
+    // ---------- Запланированные операции и календарь (мок) ----------
+
+    list_planned: () => db.planned.map((p) => plannedDto(db, p)),
+
+    create_planned: ({ input }) => {
+      const inp = input as PlannedInput;
+      const amount = minorFromRubles(inp.amount_rubles);
+      if (amount <= 0) throw new Error('Сумма должна быть больше нуля');
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.due_date)) throw new Error('Некорректная дата');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
+      const created: MockPlanned = {
+        id: ++db.nextId,
+        type: inp.type,
+        title: (inp.title ?? '').trim(),
+        category_id: inp.category_id,
+        account_id: account.id,
+        amount_minor: amount,
+        due_date: inp.due_date,
+        note: (inp.note ?? '').trim(),
+        status: 'planned',
+        transaction_id: null,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.planned.push(created);
+      saveDb(db);
+      return plannedDto(db, created);
+    },
+
+    update_planned: ({ id, input }) => {
+      const planned = db.planned.find((p) => p.id === id);
+      if (!planned) throw new Error('Запланированная операция не найдена');
+      if (planned.status !== 'planned') throw new Error('Выполненную или отменённую запись нельзя изменить');
+      const inp = input as PlannedInput;
+      const amount = minorFromRubles(inp.amount_rubles);
+      const cat = db.categories.find((c) => c.id === inp.category_id);
+      if (!cat) throw new Error('Категория не найдена');
+      if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
+      const account = resolveMockAccount(db, inp.account_id ?? null);
+      planned.type = inp.type;
+      planned.title = (inp.title ?? '').trim();
+      planned.category_id = inp.category_id;
+      planned.account_id = account.id;
+      planned.amount_minor = amount;
+      planned.due_date = inp.due_date;
+      planned.note = (inp.note ?? '').trim();
+      planned.transaction_id = null;
+      planned.updated_at = nowIso();
+      saveDb(db);
+      return plannedDto(db, planned);
+    },
+
+    delete_planned: ({ id }) => {
+      const planned = db.planned.find((p) => p.id === id);
+      if (!planned) return false;
+      if (planned.status === 'done') {
+        throw new Error('Выполненная запись удаляется вместе со своей операцией в истории операций');
+      }
+      db.planned = db.planned.filter((p) => p.id !== id);
+      saveDb(db);
+      return true;
+    },
+
+    set_planned_status: ({ id, status }) => {
+      const planned = db.planned.find((p) => p.id === id);
+      if (!planned) throw new Error('Запланированная операция не найдена');
+      if (status !== 'planned' && status !== 'cancelled') {
+        throw new Error('Доступны только статусы «ожидается» и «отменено»');
+      }
+      if (planned.status === 'done') throw new Error('Выполненную запись нельзя отменить');
+      planned.status = status;
+      planned.updated_at = nowIso();
+      saveDb(db);
+      return plannedDto(db, planned);
+    },
+
+    confirm_planned: ({ id }) => {
+      const today = todayIso();
+      const planned = db.planned.find((p) => p.id === id);
+      if (!planned) throw new Error('Запланированная операция не найдена');
+      if (planned.status !== 'planned') {
+        throw new Error('Подтвердить можно только запись со статусом «ожидается»');
+      }
+      const account = resolveMockAccount(db, planned.account_id);
+      const note = planned.note
+        ? planned.title
+          ? `${planned.title} — ${planned.note}`
+          : planned.note
+        : planned.title;
+      const tx: MockTransaction = {
+        id: ++db.nextId,
+        type: planned.type,
+        category_id: planned.category_id,
+        account_id: account.id,
+        amount_minor: planned.amount_minor,
+        date: today,
+        note,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      db.transactions.push(tx);
+      planned.status = 'done';
+      planned.transaction_id = tx.id;
+      planned.updated_at = nowIso();
+      saveDb(db);
+      return plannedDto(db, planned);
+    },
+
+    calendar_range: ({ dateFrom, dateTo }) => {
+      const today = todayIso();
+      return mockCalendar(db, String(dateFrom), String(dateTo), today);
+    },
+
+    forecast_days: ({ days }) => {
+      const today = todayIso();
+      return mockForecast(db, today, Number(days ?? 30));
     },
 
     // ---------- Цели накоплений (мок) ----------

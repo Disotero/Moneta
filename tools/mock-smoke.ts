@@ -548,6 +548,60 @@ void (async () => {
     await applyFilter({ ...DEFAULT_HISTORY_FILTER });
   });
 
+  // ---------- Запланированные операции и календарь ----------
+
+  await astep('календарь: запланированная операция создаётся и не меняет баланс', async () => {
+    const cats = call<{ id: number; type: string; name: string }[]>('list_categories', {});
+    const food = cats.find((c) => c.type === 'expense')!;
+    const balanceBefore = (call<{ balance_minor: number }[]>('list_accounts', {}))
+      .reduce((s, a) => s + a.balance_minor, 0);
+    const created = call<{ id: number; effective_status: string; amount_minor: number }>(
+      'create_planned',
+      { input: { type: 'expense', title: 'Тестовая покупка', category_id: food.id, amount_rubles: '2500.50', account_id: null, due_date: today, note: '' } },
+    );
+    expect(created.effective_status === 'due', 'запись с датой сегодня — «наступило»');
+    expect(created.amount_minor === 250050, 'сумма в копейках');
+    const balanceAfter = (call<{ balance_minor: number }[]>('list_accounts', {}))
+      .reduce((s, a) => s + a.balance_minor, 0);
+    expect(balanceAfter === balanceBefore, 'план не двигает баланс');
+    (globalThis as unknown as { __plannedId: number }).__plannedId = created.id;
+  });
+
+  await astep('календарь: события сводятся из всех источников', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const calendar = call<{ entries: { source: string; date: string; status: string }[] }>(
+      'calendar_range',
+      { dateFrom: today, dateTo: today },
+    );
+    const planned = calendar.entries.filter((e) => e.source === 'planned');
+    expect(planned.length >= 1, 'запланированная операция в календаре');
+    expect(planned.every((e) => e.status === 'due' || e.status === 'planned' || e.status === 'overdue'), 'статусы planned корректны');
+    // Прогноз дня включает сумму запланированной операции в расход.
+    const forecast = call<{ total_expense_minor: number; days: { date: string; expense_minor: number }[] }>(
+      'forecast_days',
+      { days: 7 },
+    );
+    const day = forecast.days.find((d) => d.date === today);
+    expect(day && day.expense_minor >= 250050, 'прогноз учитывает план на сегодня');
+  });
+
+  await astep('календарь: подтверждение создаёт фактическую операцию', async () => {
+    const plannedId = (globalThis as unknown as { __plannedId: number }).__plannedId;
+    const txBefore = call<Transaction[]>('list_transactions', {}).length;
+    const confirmed = call<{ status: string; transaction_id: number | null }>('confirm_planned', { id: plannedId });
+    expect(confirmed.status === 'done', 'запись стала выполненной');
+    expect(confirmed.transaction_id != null, 'ссылка на фактическую операцию');
+    const txAfter = call<Transaction[]>('list_transactions', {});
+    expect(txAfter.length === txBefore + 1, 'фактическая операция создана');
+    // Прогноз больше не учитывает выполненный план.
+    const today = new Date().toISOString().slice(0, 10);
+    const forecast = call<{ total_expense_minor: number }>('forecast_days', { days: 7 });
+    const calendar = call<{ entries: { source: string; status: string }[] }>('calendar_range', { dateFrom: today, dateTo: today });
+    const doneEntry = calendar.entries.find((e) => e.source === 'planned' && e.status === 'done');
+    expect(doneEntry != null, 'выполненная запись видна в календаре');
+    expect(forecast.total_expense_minor === 0, 'выполненный план вне прогноза');
+  });
+
   if (failures.length) {
     console.error(`MOCK SMOKE FAILED: ${failures.length}/${stepNo} шагов упало`);
     process.exit(1);

@@ -355,6 +355,85 @@ pub fn set_category_budget_limit(
     })
 }
 
+// ---------- Запланированные операции и календарь ----------
+
+/// Все запланированные операции (для управления в календаре).
+#[tauri::command]
+pub fn list_planned(
+    state: State<'_, AppState>,
+) -> Result<Vec<moneta_core::planned::PlannedOperation>, ErrorPayload> {
+    let today = today_local();
+    with_db(&state, |conn| moneta_core::planned::list(conn, &today))
+}
+
+#[tauri::command]
+pub fn create_planned(
+    state: State<'_, AppState>,
+    input: moneta_core::planned::PlannedInput,
+) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::planned::create(conn, &input))
+}
+
+#[tauri::command]
+pub fn update_planned(
+    state: State<'_, AppState>,
+    id: i64,
+    input: moneta_core::planned::PlannedInput,
+) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::planned::update(conn, id, &input))
+}
+
+#[tauri::command]
+pub fn delete_planned(state: State<'_, AppState>, id: i64) -> Result<bool, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::planned::delete(conn, id))
+}
+
+/// Смена статуса вручную: «ожидается» ↔ «отменено». Выполнение — только
+/// через confirm_planned, оно создаёт фактическую операцию.
+#[tauri::command]
+pub fn set_planned_status(
+    state: State<'_, AppState>,
+    id: i64,
+    status: String,
+) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
+    with_db(&state, |conn| moneta_core::planned::set_status(conn, id, &status))
+}
+
+/// Подтверждение запланированной операции: создаёт фактическую операцию
+/// с локальной датой «сегодня» и помечает запись выполненной.
+#[tauri::command]
+pub fn confirm_planned(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
+    let today = today_local();
+    with_db(&state, |conn| moneta_core::planned::confirm(conn, id, &today))
+}
+
+/// Финансовый календарь за период [from, to].
+#[tauri::command]
+pub fn calendar_range(
+    state: State<'_, AppState>,
+    date_from: String,
+    date_to: String,
+) -> Result<moneta_core::calendar::CalendarResult, ErrorPayload> {
+    let today = today_local();
+    with_db(&state, |conn| {
+        moneta_core::calendar::build(conn, &date_from, &date_to, &today)
+    })
+}
+
+/// Прогноз остатков на горизонт дней (1..=365).
+#[tauri::command]
+pub fn forecast_days(
+    state: State<'_, AppState>,
+    days: Option<i64>,
+) -> Result<moneta_core::forecast::Forecast, ErrorPayload> {
+    let today = today_local();
+    let horizon = days.unwrap_or(30).clamp(1, 365);
+    with_db(&state, |conn| moneta_core::forecast::forecast(conn, &today, horizon))
+}
+
 // ---------- Повторяющиеся операции ----------
 
 #[tauri::command]

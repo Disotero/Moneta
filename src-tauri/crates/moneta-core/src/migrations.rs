@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use crate::error::{MonetaError, MonetaResult};
 
 /// Номер текущей версии схемы.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Создаёт (или открывает) базу в указанном файле, применяет все недостающие
 /// миграции и включает внешние ключи. Вызывать один раз при старте приложения.
@@ -194,7 +194,46 @@ const MIGRATIONS: &[Migration] = &[
         version: 5,
         apply: migrate_v5,
     },
+    Migration {
+        version: 6,
+        apply: migrate_v6,
+    },
 ];
+
+/// Схема v6: запланированные операции финансового календаря.
+///
+/// Отдельная сущность для ожидаемых событий: зарплата, аренда, крупная
+/// покупка, возврат долга. Запланированная операция не превращается в
+/// фактическую сама: только по подтверждению пользователя (или через
+/// регулярные правила, которые работают как раньше). Статусы planned /
+/// done / cancelled хранятся в базе; «наступило» и «просрочено» —
+/// производные от сегодняшней даты состояния, их вычисляет доменный слой.
+pub fn migrate_v6(conn: &Connection) -> MonetaResult<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE planned_operations (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind         TEXT NOT NULL CHECK (kind IN ('income','expense')),
+            title        TEXT NOT NULL DEFAULT '',
+            category_id  INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+            amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+            account_id   INTEGER,
+            due_date     TEXT NOT NULL,
+            note         TEXT NOT NULL DEFAULT '',
+            -- planned (ожидается) | done (выполнено) | cancelled (отменено)
+            status       TEXT NOT NULL DEFAULT 'planned'
+                         CHECK (status IN ('planned','done','cancelled')),
+            transaction_id INTEGER,
+            created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            updated_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        );
+        CREATE INDEX idx_planned_due ON planned_operations(due_date, status);
+        CREATE INDEX idx_planned_status ON planned_operations(status, due_date);
+        CREATE INDEX idx_planned_account ON planned_operations(account_id);
+        "#,
+    )?;
+    Ok(())
+}
 
 /// Публично для смоук-сценариев обновления (examples/smoke_v5.rs).
 ///
@@ -947,5 +986,77 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA user_version = 99;").unwrap();
         assert!(migrate(&conn).is_err());
+    }
+
+    #[test]
+    fn upgrade_from_v5_adds_planned_operations() {
+        // База версии 5 (1.6.0) обновляется до v6: все данные сохраняются,
+        // появляется таблица запланированных операций.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v5.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            migrate_v1(&conn).unwrap();
+            migrate_v2(&conn).unwrap();
+            migrate_v3(&conn).unwrap();
+            migrate_v4(&conn).unwrap();
+            migrate_v5(&conn).unwrap();
+            conn.execute_batch("PRAGMA user_version = 5;").unwrap();
+            let food: i64 = conn
+                .query_row(
+                    "SELECT id FROM categories WHERE name='Продукты'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            conn.execute(
+                "INSERT INTO transactions (type, category_id, account_id, amount_minor, \
+                 transaction_date, note) VALUES ('expense', ?1, \
+                 (SELECT id FROM accounts ORDER BY sort_order LIMIT 1), 25000, '2026-12-20', 'до календаря')",
+                rusqlite::params![food],
+            )
+            .unwrap();
+            drop(conn);
+        }
+        let upgraded = open_and_migrate(&path).unwrap();
+        assert_eq!(read_user_version(&upgraded).unwrap(), SCHEMA_VERSION);
+
+        // Операция сохранилась, долги и категории на месте.
+        let txs: i64 = upgraded
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE note='до календаря'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(txs, 1);
+        let debts: i64 = upgraded
+            .query_row("SELECT COUNT(*) FROM debts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(debts, 0);
+
+        // Запланированные операции работают поверх обновлённой базы.
+        let salary: i64 = upgraded
+            .query_row(
+                "SELECT id FROM categories WHERE name='Зарплата'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let created = crate::planned::create(
+            &upgraded,
+            &crate::planned::PlannedInput {
+                tx_type: "income".into(),
+                title: "Зарплата за декабрь".into(),
+                category_id: salary,
+                amount_rubles: "80000".into(),
+                account_id: None,
+                due_date: "2027-01-05".into(),
+                note: "".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(created.amount_minor, 8_000_000);
+        assert_eq!(created.effective_status, "planned");
     }
 }

@@ -47,6 +47,7 @@ import {
   loadMore,
   reloadWindow,
 } from './history';
+import { openPlannedDialog, refreshCalendar, setCalendarDays } from './calendar';
 import {
   accountsManagerDialog,
   confirmDialog,
@@ -149,6 +150,7 @@ function setPage(name: string): void {
   renderIcons();
   if (name === 'analytics') void renderAnalytics(analyticsPeriod);
   if (name === 'budget') void renderBudget();
+  if (name === 'calendar') void refreshCalendar();
 }
 
 /**
@@ -825,6 +827,13 @@ function bindEvents(): void {
   $('#exportData').addEventListener('click', () => void exportData());
   $('#importData').addEventListener('click', () => void importData());
   $('#importBankData').addEventListener('click', () => void importBankData());
+  $('#addPlanned').addEventListener('click', () => void openPlannedDialog());
+  $$('#calendarPeriod button').forEach((b) =>
+    b.addEventListener('click', () => {
+      const raw = (b as HTMLElement).dataset.days;
+      setCalendarDays(raw === 'month' ? 'month' : Number(raw) as 30 | 60 | 90);
+    }),
+  );
   $('#backupData').addEventListener('click', () => void backupData());
   $('#restoreData').addEventListener('click', () => void restoreData());
   $('#backupEncryptedData').addEventListener('click', () => void backupEncryptedData());

@@ -30,13 +30,21 @@ where
     f(&guard).map_err(ErrorPayload::from)
 }
 
-/// Сегодняшняя дата UTC в YYYY-MM-DD (для повторяющихся операций).
-pub fn today_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    moneta_core::analytics::date_from_epoch((secs / 86_400) as i64)
+/// Сегодняшняя дата в локальном часовом поясе пользователя (YYYY-MM-DD).
+///
+/// Календарные даты регулярных платежей, закрытия долгов и прогнозов не
+/// должны зависеть от UTC: восточнее UTC+0 «сегодня» наступает в полночь
+/// по местному времени, а не в 00:00 UTC — иначе списание за новую дату
+/// появлялось бы в первые часы утра (для МСК — после 03:00). Часовой пояс
+/// и переходы на летнее/зимнее время обрабатывает chrono.
+///
+/// Сама логика расписаний живёт в moneta-core и работает со строками
+/// YYYY-MM-DD; здесь вычисляется только «сегодня».
+pub fn today_local() -> String {
+    chrono::Local::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 // ---------- Операции ----------
@@ -370,7 +378,7 @@ pub fn update_recurring(
     id: i64,
     input: RecurringInput,
 ) -> Result<moneta_core::recurring::RecurringTransaction, ErrorPayload> {
-    let today = today_utc();
+    let today = today_local();
     with_db(&state, |conn| recurring::update(conn, id, &input, &today))
 }
 
@@ -382,7 +390,7 @@ pub fn set_recurring_active(
     id: i64,
     active: bool,
 ) -> Result<moneta_core::recurring::RecurringTransaction, ErrorPayload> {
-    let today = if active { Some(today_utc()) } else { None };
+    let today = if active { Some(today_local()) } else { None };
     with_db(&state, |conn| {
         recurring::set_active(conn, id, active, today.as_deref())
     })
@@ -396,7 +404,7 @@ pub fn delete_recurring(state: State<'_, AppState>, id: i64) -> Result<bool, Err
 /// Создаёт операции за все наступившие даты активных правил.
 #[tauri::command]
 pub fn apply_recurring_now(state: State<'_, AppState>) -> Result<usize, ErrorPayload> {
-    let today = today_utc();
+    let today = today_local();
     with_db(&state, |conn| recurring::materialize_due(conn, &today))
 }
 
@@ -488,7 +496,7 @@ pub fn set_debt_completed(
     id: i64,
     closed_date: Option<String>,
 ) -> Result<debts::Debt, ErrorPayload> {
-    let date = closed_date.unwrap_or_else(today_utc);
+    let date = closed_date.unwrap_or_else(today_local);
     with_db(&state, |conn| debts::set_completed(conn, id, &date))
 }
 
@@ -499,7 +507,7 @@ pub fn set_debt_archived(
     id: i64,
     archived_date: Option<String>,
 ) -> Result<debts::Debt, ErrorPayload> {
-    let date = archived_date.unwrap_or_else(today_utc);
+    let date = archived_date.unwrap_or_else(today_local);
     with_db(&state, |conn| debts::set_archived(conn, id, &date))
 }
 

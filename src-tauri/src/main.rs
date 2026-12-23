@@ -120,7 +120,7 @@ fn main() {
                     .map_err(|_| -> Box<dyn std::error::Error> {
                         moneta_core::MonetaError::msg("База данных недоступна").into()
                     })?;
-                let today = commands::today_utc();
+                let today = commands::today_local();
                 moneta_core::recurring::materialize_due(&conn, &today)?;
             }
             app.manage(app_state);

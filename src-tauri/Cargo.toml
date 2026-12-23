@@ -19,6 +19,9 @@ tauri-plugin-process = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup", "functions"] }
+# Локальная дата для календарной логики регулярных платежей: часовой пояс
+# и переход на летнее/зимнее время обрабатывает проверенная библиотека.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 moneta-core = { path = "crates/moneta-core" }
 
 [target.'cfg(windows)'.dependencies]

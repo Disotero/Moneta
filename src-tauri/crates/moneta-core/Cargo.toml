@@ -1,6 +1,6 @@
 [package]
 name = "moneta-core"
-version = "1.7.0"
+version = "1.7.1"
 description = "Доменная логика Moneta: SQLite, операции, категории, аналитика, бюджет, CSV, резервные копии"
 edition = "2021"
 

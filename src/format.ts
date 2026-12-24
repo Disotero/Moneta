@@ -12,6 +12,11 @@ export function money(amount: number): string {
   return `${rub.format(amount)} ₽`;
 }
 
+/** «48 750» — сумма без символа валюты: для таблиц, где ₽ указан в шапке. */
+export function moneyPlain(amount: number): string {
+  return rub.format(amount);
+}
+
 /** «65,6%» — процент с запятой. */
 export function percent(value: number, digits = 1): string {
   return `${value.toFixed(digits).replace('.', ',')}%`;

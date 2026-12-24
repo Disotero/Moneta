@@ -1259,6 +1259,7 @@ html[data-theme='light'] .modal-backdrop { background: #16202ea6; }
   padding: 10px 14px 10px 0;
   border-top: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .habits-table th:not(:first-child), .habits-table td:not(:first-child) { text-align: right; }
 .habits-table th:last-child, .habits-table td:last-child { padding-right: 2px; width: 58px; }

@@ -8,7 +8,7 @@
 
 import { api, type HabitsReport } from './services/api';
 import { escapeHtml, $, toast, renderIcons } from './ui';
-import { money, monthTitle } from './format';
+import { money, moneyPlain, monthTitle } from './format';
 
 /** Отрисовка раздела привычек. Вызывается при показе аналитики. */
 export async function renderHabits(): Promise<void> {
@@ -44,15 +44,15 @@ function habitsMarkup(report: HabitsReport): string {
           : `<span class="${m.expense_change_percent > 0 ? 'negative' : 'positive'} small">${m.expense_change_percent > 0 ? '+' : '−'}${Math.abs(m.expense_change_percent).toFixed(0).replace('.', ',')}%</span>`;
       return `<tr class="${m.is_current ? 'current-month' : ''}">
         <td>${escapeHtml(monthTitle(m.month))}${m.is_current ? ' <small class="muted">(идёт)</small>' : ''}</td>
-        <td class="positive">${money(m.income_minor / 100)}</td>
-        <td class="negative">${money(m.expense_minor / 100)}</td>
-        <td class="${m.net_minor >= 0 ? 'positive' : 'negative'}">${money(m.net_minor / 100)}</td>
+        <td class="positive">${moneyPlain(m.income_minor / 100)}</td>
+        <td class="negative">${moneyPlain(m.expense_minor / 100)}</td>
+        <td class="${m.net_minor >= 0 ? 'positive' : 'negative'}">${moneyPlain(m.net_minor / 100)}</td>
         <td>${change}</td>
       </tr>`;
     })
     .join('');
   parts.push(`<article class="panel">
-    <div class="section-title-row"><b>Месяцы</b><small class="muted">доходы · расходы · остаток</small></div>
+    <div class="section-title-row"><b>Месяцы</b><small class="muted">доходы · расходы · остаток, ₽</small></div>
     <table class="habits-table"><thead><tr><th>Месяц</th><th>Доходы</th><th>Расходы</th><th>Остаток</th><th>Δ</th></tr></thead><tbody>${monthRows}</tbody></table>
   </article>`);
 

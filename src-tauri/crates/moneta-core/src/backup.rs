@@ -403,7 +403,10 @@ mod tests {
             let path = dir.path().join(name);
             std::fs::write(&path, b"x").unwrap();
             let stamp = SystemTime::now() - ago;
-            let file = std::fs::File::open(&path).unwrap();
+            // Дескриптор с доступом на запись: set_modified на Windows
+            // требует FILE_WRITE_ATTRIBUTES, которого нет у File::open
+            // (только чтение) — иначе PermissionDenied.
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
             file.set_modified(stamp).unwrap();
             path
         };

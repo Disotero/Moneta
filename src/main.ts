@@ -755,7 +755,6 @@ function bindEvents(): void {
     void renderTransactions();
   });
   $('#manageAccounts').addEventListener('click', () => accountsManagerDialog(() => void refreshAll()));
-  $('#manageAccountsSetting').addEventListener('click', () => accountsManagerDialog(() => void refreshAll()));
 
   // Аналитика: период автоматически рассчитывается относительно текущей даты.
   $('#analyticsPeriod').addEventListener('click', (e) => {
@@ -852,10 +851,6 @@ function bindEvents(): void {
   $('#rulesSetting').addEventListener('click', () => {
     import('./dialogs/rules').then((m) => m.rulesDialog());
   });
-  $('#reportsSetting').addEventListener('click', () => {
-    import('./dialogs/reports').then((m) => m.reportsDialog(pickSaveFile));
-  });
-
   // Горячие клавиши (Этап F): N — новая операция, F — поиск по операциям.
   // Не срабатывают в полях ввода и при открытом диалоге.
   document.addEventListener('keydown', (e) => {
@@ -879,6 +874,21 @@ function bindEvents(): void {
   $('#scenariosBtn').addEventListener('click', () => {
     import('./dialogs/scenarios').then((m) => m.scenariosDialog());
   });
+  // Хаб «Финансы» и календарь — кнопки в шапке аналитики, рядом со «Сценариями».
+  $('#financeBtn').addEventListener('click', () => {
+    import('./dialogs/finance').then((m) =>
+      m.financeHubDialog({
+        accounts: () => accountsManagerDialog(() => void refreshAll()),
+        goals: () => goalsManagerDialog(() => void renderHome()),
+        debts: () => debtsManagerDialog(() => void refreshAll()),
+        archive: () => debtsManagerDialog(() => void refreshAll(), 'archive'),
+        reports: () => {
+          import('./dialogs/reports').then((mod) => mod.reportsDialog(pickSaveFile));
+        },
+      }),
+    );
+  });
+  $('#calendarBtn').addEventListener('click', () => setPage('calendar'));
   $$('#calendarPeriod button').forEach((b) =>
     b.addEventListener('click', () => {
       const raw = (b as HTMLElement).dataset.days;
@@ -897,25 +907,16 @@ function bindEvents(): void {
     ($('#transactionSearch') as HTMLInputElement).focus();
   });
 
-  // Цели накоплений: из настроек и с главной
+  // Цели накоплений: с главной
   $('#manageGoals').addEventListener('click', () =>
     goalsManagerDialog(() => void renderHome()),
   );
   $('#homeGoals').addEventListener('click', () =>
     goalsManagerDialog(() => void renderHome()),
   );
-  $('#manageGoalsSetting').addEventListener('click', () =>
-    goalsManagerDialog(() => void renderHome()),
-  );
 
   // Долги, займы и вклады: активные записи и архив
-  $('#manageDebtsSetting').addEventListener('click', () =>
-    debtsManagerDialog(() => void refreshAll()),
-  );
   $('#debtsArchive').addEventListener('click', () =>
-    debtsManagerDialog(() => void refreshAll(), 'archive'),
-  );
-  $('#debtsArchiveSetting').addEventListener('click', () =>
     debtsManagerDialog(() => void refreshAll(), 'archive'),
   );
   $('#homeDebts').addEventListener('click', () =>

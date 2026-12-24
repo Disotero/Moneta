@@ -819,20 +819,31 @@ h2 { font-size: 14px; line-height: 1.3; letter-spacing: -0.1px; font-weight: 600
 .switch:before { content: ""; position: absolute; width: 13px; height: 13px; border-radius: 50%; background: white; top: 3px; left: 3px; transition: left 0.18s var(--ease); }
 .switch:checked:before { left: 18px; }
 
-.about-card { display: flex; align-items: center; gap: 10px; padding: 13px; }
-.about-card div { flex: 1; }
-.about-card b, .about-card small { display: block; font-size: 12px; }
-.about-card small { color: var(--muted); margin-top: 4px; font-size: 10px; }
-
-.update-card { display: flex; align-items: center; gap: 10px; padding: 13px; margin-top: 8px; }
-.update-card > div:first-child { flex: 1; min-width: 0; }
-.update-card b, .update-card small { display: block; font-size: 12px; }
-.update-card small { color: var(--muted); margin-top: 4px; font-size: 10px; }
+/* О программе: один блок — бренд и обновления, без наезжающих карточек. */
+.about-card { display: flex; flex-direction: column; padding: 3px 14px; }
+.about-main {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.about-name { flex: 1; min-width: 0; }
+.about-name b, .about-name small { display: block; font-size: 12px; }
+.about-name small { color: var(--muted); margin-top: 4px; font-size: 10px; }
+.about-updates { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
+.about-updates-info { flex: 1; min-width: 0; }
+.about-updates-info b, .about-updates-info small { display: block; font-size: 12px; }
+.about-updates-info small { color: var(--muted); margin-top: 4px; font-size: 10px; }
 .update-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
 .update-actions .text-button:disabled { opacity: 0.5; cursor: default; }
 .update-actions .text-button:disabled:hover { color: var(--muted); }
 #updateInstall { color: var(--green); }
 #updateInstall:hover { color: var(--green); }
+
+/* Хаб «Финансы» из шапки аналитики: строки в стиле настроек. */
+.finance-hub { padding: 2px 4px; }
+.finance-hub .setting-row:last-child { border-bottom: none; }
 
 /* ---------- 13. Нижняя навигация ---------- */
 
@@ -1210,23 +1221,50 @@ html[data-theme='light'] .modal-backdrop { background: #16202ea6; }
 
 /* ---------- 19. Привычки ---------- */
 
-.habits-summary b, .panel > b { font-size: 12px; }
-.habits-summary .dialog-text { margin: 4px 0 0; font-size: 11.5px; }
-.habits-table { width: 100%; border-collapse: collapse; font-size: 11px; }
-.habits-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 6px 6px 0; }
-.habits-table td { padding: 5px 6px 5px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+/* Панели раздела дышат: единый внутренний отступ и вертикальный ритм. */
+#habitsSection { display: flex; flex-direction: column; gap: 14px; }
+#habitsSection .panel { padding: 16px 18px 14px; }
+.habits-summary b, #habitsSection .panel > b, .section-title-row b {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.1px;
+}
+.section-title-row b { display: inline; }
+.habits-summary .dialog-text { margin: 9px 0 0; font-size: 12.5px; line-height: 1.5; }
+.habits-summary .dialog-text + .dialog-text { margin-top: 5px; }
+
+/* Таблица месяцев: числа прижаты к правому краю своих колонок. */
+.habits-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.habits-table th {
+  text-align: left;
+  color: var(--muted);
+  font-weight: 550;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  padding: 2px 14px 9px 0;
+}
+.habits-table td {
+  padding: 10px 14px 10px 0;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.habits-table th:not(:first-child), .habits-table td:not(:first-child) { text-align: right; }
+.habits-table th:last-child, .habits-table td:last-child { padding-right: 2px; width: 58px; }
 .habits-table tr.current-month td { font-weight: 600; }
 .habit-row {
   display: flex;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 0;
+  align-items: baseline;
+  gap: 12px;
+  padding: 9px 0;
   border-top: 1px dashed var(--line);
-  font-size: 11.5px;
+  font-size: 12.5px;
 }
 .habit-row:first-of-type { border-top: none; }
 .habit-row span { display: flex; flex-direction: column; min-width: 0; }
-.habit-row small { color: var(--muted); font-size: 10px; }
+.habit-row small { color: var(--muted); font-size: 10.5px; margin-top: 2px; }
 .progress-track i.over { background: var(--red); }
 
 /* ---------- 20. Шаблоны, правила, история операции ---------- */

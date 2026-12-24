@@ -89,25 +89,28 @@ function renderForecast(forecast: Forecast): void {
   const host = document.querySelector('#calendarForecast');
   if (!host) return;
 
-  const projectedEnd = forecast.days.length
-    ? forecast.days[forecast.days.length - 1]!.end_balance_rubles
-    : forecast.start_balance_rubles;
+  const lastDay = forecast.days[forecast.days.length - 1];
+  const projectedEnd = lastDay ? lastDay.end_balance_rubles : forecast.start_balance_rubles;
   const deficit = forecast.deficit_date
     ? `<div class="forecast-row warn"><span><i data-lucide="triangle-alert"></i> Дефицит</span><b class="negative">с ${formatDateFull(forecast.deficit_date)}</b></div>`
     : '';
 
   const spark = forecastSparkline(forecast);
 
+  // Все четыре ячейки одной структуры: подпись / сумма / пояснение —
+  // иначе сетка «съезжает»: пустые ячейки выше, чем с пояснением.
   host.innerHTML = `
     <article class="panel forecast-panel">
       <div class="forecast-grid">
         <div class="forecast-cell">
           <span class="metric-label">Сейчас на счетах</span>
           <b>${money(forecast.start_balance_rubles)}</b>
+          <small>на ${formatDateFull(todayIso())}</small>
         </div>
         <div class="forecast-cell">
           <span class="metric-label">Прогноз на конец периода</span>
           <b class="${projectedEnd < 0 ? 'negative' : ''}">${money(projectedEnd)}</b>
+          <small>${lastDay ? `на ${formatDateFull(lastDay.date)}` : 'период пуст'}</small>
         </div>
         <div class="forecast-cell">
           <span class="metric-label">Минимум ожидается</span>
@@ -135,21 +138,38 @@ function forecastSparkline(forecast: Forecast): string {
   const width = 460;
   const height = 96;
   const values = [forecast.start_balance_minor, ...days.map((d) => d.end_balance_minor)];
-  const min = Math.min(...values, 0);
-  const max = Math.max(...values, 1);
+  // Диапазон — только по данным с полями сверху и снизу: ноль тянуть
+  // в диапазон нельзя, иначе при ровном балансе линия прилипает к верхней
+  // кромке и график выглядит сломанным.
+  const dataMin = Math.min(...values);
+  const dataMax = Math.max(...values);
+  const pad = dataMax > dataMin ? (dataMax - dataMin) * 0.18 : Math.max(Math.abs(dataMax) * 0.08, 100);
+  const min = dataMin - pad;
+  const max = dataMax + pad;
   const span = max - min || 1;
   const x = (i: number): number => (i / (values.length - 1)) * (width - 8) + 4;
-  const y = (v: number): number => height - 8 - ((v - min) / span) * (height - 16);
+  const y = (v: number): number => height - 10 - ((v - min) / span) * (height - 20);
   const points = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
-  const zeroY = y(0);
-  const minIdx = values.indexOf(forecast.min_balance_minor);
+  const minIdx = values.indexOf(dataMin);
+  // Заливка под линией имеет смысл, только когда данные реально меняются:
+  // при ровном балансе она вырождается в сплошной блок.
+  const area =
+    dataMax > dataMin
+      ? `<polygon class="forecast-area" points="${x(0).toFixed(1)},${height - 4} ${points} ${x(values.length - 1).toFixed(1)},${height - 4}" />`
+      : '';
+  // Нулевая линия видна, только если ноль попадает в диапазон.
+  const zeroLine =
+    min < 0 && max > 0
+      ? `<line x1="0" y1="${y(0).toFixed(1)}" x2="${width}" y2="${y(0).toFixed(1)}" class="forecast-zero-line" />`
+      : '';
 
   return `<div class="forecast-chart" aria-hidden="true">
     <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none">
-      <line x1="0" y1="${zeroY.toFixed(1)}" x2="${width}" y2="${zeroY.toFixed(1)}" class="forecast-zero-line" />
+      ${area}
+      ${zeroLine}
       <polyline points="${points}" class="forecast-line" />
       <circle cx="${x(0).toFixed(1)}" cy="${y(values[0]!).toFixed(1)}" r="3" class="forecast-dot-fact" />
-      <circle cx="${x(minIdx).toFixed(1)}" cy="${y(forecast.min_balance_minor).toFixed(1)}" r="3" class="forecast-dot-min" />
+      <circle cx="${x(minIdx).toFixed(1)}" cy="${y(values[minIdx]!).toFixed(1)}" r="3" class="forecast-dot-min" />
     </svg>
   </div>`;
 }

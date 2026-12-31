@@ -6,6 +6,7 @@
  * (esbuild бандлит файл в CJS и выполняет в Node с localStorage-заглушкой)
  */
 import { createMockHandlers } from '../src/mock-backend';
+import { todayIso } from '../src/format';
 import { configureInvoke, type Transaction } from '../src/services/api';
 import {
   DEFAULT_HISTORY_FILTER,
@@ -494,7 +495,8 @@ void (async () => {
     if (!handler) throw new Error(`Нет команды ${cmd}`);
     return handler((args ?? {}) as Record<string, unknown>);
   });
-  const today = new Date().toISOString().slice(0, 10);
+  // The calendar works in local civil time, including around midnight.
+  const today = todayIso();
   const food = call<{ id: number; name: string }[]>('list_categories').find((c) => c.name === 'Продукты')!.id;
 
   await astep('контроллер истории: первая страница, догрузка, итоги', async () => {
@@ -519,15 +521,18 @@ void (async () => {
     await applyFilter({ ...DEFAULT_HISTORY_FILTER });
     await loadFirstPage();
     const before = history.total;
+    // Предыдущие сценарии создают операции с фиксированными датами.
+    const latest = history.items[0]?.date;
+    const newest = latest && latest > today ? latest : today;
     const created = call<Transaction>('create_transaction', {
-      input: { type: 'expense', category_id: food, amount_rubles: '77.77', date: today, note: 'контроллер тест', account_id: null },
+      input: { type: 'expense', category_id: food, amount_rubles: '77.77', date: newest, note: 'контроллер тест', account_id: null },
     });
     await applyCreated(created);
     expect(history.total === before + 1, 'total вырос после создания');
     expect(history.items[0]?.id === created.id, 'созданная операция — первая (свежая дата)');
     const updated = call<Transaction>('update_transaction', {
       id: created.id,
-      input: { type: 'expense', category_id: food, amount_rubles: '88.88', date: today, note: 'контроллер тест', account_id: null },
+      input: { type: 'expense', category_id: food, amount_rubles: '88.88', date: newest, note: 'контроллер тест', account_id: null },
     });
     await applyUpdated(updated);
     expect(history.items.find((t) => t.id === created.id)?.amount_minor === 8888, 'сумма обновилась на месте');
@@ -550,6 +555,9 @@ void (async () => {
 
   // ---------- Запланированные операции и календарь ----------
 
+  // В исходном прогнозе могут быть платежи по ранее созданным кредитам.
+  const forecastBefore = call<{ total_expense_minor: number }>('forecast_days', { days: 7 });
+  let plannedId: number;
   await astep('календарь: запланированная операция создаётся и не меняет баланс', async () => {
     const cats = call<{ id: number; type: string; name: string }[]>('list_categories', {});
     const food = cats.find((c) => c.type === 'expense')!;
@@ -564,11 +572,10 @@ void (async () => {
     const balanceAfter = (call<{ balance_minor: number }[]>('list_accounts', {}))
       .reduce((s, a) => s + a.balance_minor, 0);
     expect(balanceAfter === balanceBefore, 'план не двигает баланс');
-    (globalThis as unknown as { __plannedId: number }).__plannedId = created.id;
+    plannedId = created.id;
   });
 
   await astep('календарь: события сводятся из всех источников', async () => {
-    const today = new Date().toISOString().slice(0, 10);
     const calendar = call<{ entries: { source: string; date: string; status: string }[] }>(
       'calendar_range',
       { dateFrom: today, dateTo: today },
@@ -583,23 +590,23 @@ void (async () => {
     );
     const day = forecast.days.find((d) => d.date === today);
     expect(day && day.expense_minor >= 250050, 'прогноз учитывает план на сегодня');
+    expect(forecast.total_expense_minor === forecastBefore.total_expense_minor + 250050, 'в прогноз добавлена точная сумма плана');
   });
 
   await astep('календарь: подтверждение создаёт фактическую операцию', async () => {
-    const plannedId = (globalThis as unknown as { __plannedId: number }).__plannedId;
     const txBefore = call<Transaction[]>('list_transactions', {}).length;
     const confirmed = call<{ status: string; transaction_id: number | null }>('confirm_planned', { id: plannedId });
     expect(confirmed.status === 'done', 'запись стала выполненной');
     expect(confirmed.transaction_id != null, 'ссылка на фактическую операцию');
     const txAfter = call<Transaction[]>('list_transactions', {});
     expect(txAfter.length === txBefore + 1, 'фактическая операция создана');
+    expect(txAfter.find(t => t.id === confirmed.transaction_id)?.date === today, 'дата подтверждения совпадает с местным днём');
     // Прогноз больше не учитывает выполненный план.
-    const today = new Date().toISOString().slice(0, 10);
     const forecast = call<{ total_expense_minor: number }>('forecast_days', { days: 7 });
     const calendar = call<{ entries: { source: string; status: string }[] }>('calendar_range', { dateFrom: today, dateTo: today });
     const doneEntry = calendar.entries.find((e) => e.source === 'planned' && e.status === 'done');
     expect(doneEntry != null, 'выполненная запись видна в календаре');
-    expect(forecast.total_expense_minor === 0, 'выполненный план вне прогноза');
+    expect(forecast.total_expense_minor === forecastBefore.total_expense_minor, 'выполненный план вне прогноза');
   });
 
   // ---------- Шаблоны, правила, история изменений ----------

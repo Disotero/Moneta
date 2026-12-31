@@ -10,6 +10,8 @@ export async function maybeLock(): Promise<void> {
   const shell = $<HTMLElement>('.app-shell');
   const pad = $<HTMLElement>('#pinPad');
   const dots = $<HTMLElement>('#pinDots');
+  const prompt = $<HTMLElement>('#pinPrompt');
+  const hint = $<HTMLElement>('#pinHint');
   const error = $('#pinError');
   // При ошибке чтения статуса нельзя считать, что PIN не установлен.
   shell.inert = true;
@@ -24,12 +26,16 @@ export async function maybeLock(): Promise<void> {
       }
       break;
     } catch {
+      renderIcons(screen);
       screen.classList.remove('hidden');
       pad.hidden = true;
       dots.hidden = true;
-      error.textContent = 'Не удалось проверить настройки PIN-кода. ';
+      prompt.hidden = true;
+      hint.hidden = true;
+      error.textContent = 'Не удалось проверить настройки PIN-кода.';
       const retry = document.createElement('button');
       retry.type = 'button';
+      retry.className = 'primary-button';
       retry.textContent = 'Повторить';
       error.append(retry);
       retry.focus();
@@ -37,6 +43,8 @@ export async function maybeLock(): Promise<void> {
       error.textContent = '';
       pad.hidden = false;
       dots.hidden = false;
+      prompt.hidden = false;
+      hint.hidden = false;
     }
   }
   screen.classList.remove('hidden');

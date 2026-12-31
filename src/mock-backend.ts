@@ -9,7 +9,7 @@
  * отсутствии window.__TAURI_INTERNALS__.
  */
 
-import { shiftIsoDays, shiftMonth } from './format';
+import { shiftIsoDays, shiftMonth, todayIso } from './format';
 import type {
   Account,
   AccountInput,
@@ -66,11 +66,6 @@ function parseMockRate(text: string): number {
     throw new Error('Ставка должна быть от 0 до 100%');
   }
   return Math.round(rate * 100);
-}
-
-/** Сегодняшняя дата UTC в YYYY-MM-DD (мок). */
-function todayIsoMock(): string {
-  return new Date().toISOString().slice(0, 10);
 }
 
 /** Подписанный эффект движения по долгу на баланс счёта (мок). */
@@ -428,11 +423,6 @@ function resolveMockAccount(db: MockDb, accountId: number | null): MockAccount {
 
 function nowIso(): string {
   return new Date().toISOString();
-}
-
-function todayIso(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
 function daysInMonth(year: number, month: number): number {
@@ -1858,13 +1848,9 @@ export function createMockHandlers(): Record<string, Handler> {
         prevFrom = `${py}-${String(pm).padStart(2, '0')}-01`;
         prevTo = `${py}-${String(pm).padStart(2, '0')}-${daysInMonth(py, pm)}`;
       } else {
-        const fromD = new Date(`${from}T12:00:00`);
-        const toD = new Date(`${to}T12:00:00`);
-        const length = Math.round((toD.getTime() - fromD.getTime()) / 86_400_000) + 1;
-        const prevFromD = new Date(fromD.getTime() - length * 86_400_000);
-        const prevToD = new Date(toD.getTime() - length * 86_400_000);
-        prevFrom = prevFromD.toISOString().slice(0, 10);
-        prevTo = prevToD.toISOString().slice(0, 10);
+        const length = daysBetweenIso(from, to) + 1;
+        prevFrom = shiftIsoDays(from, -length);
+        prevTo = shiftIsoDays(from, -1);
       }
       const previous = computeTotals(prevFrom, prevTo);
       const change = (old: number, cur: number): number | null =>
@@ -2709,7 +2695,7 @@ export function createMockHandlers(): Record<string, Handler> {
       if (!debt) throw new Error('Запись не найдена');
       if (debt.status === 'archived') throw new Error('Запись в архиве: сначала восстановите её');
       debt.status = 'completed';
-      debt.closed_at = typeof closedDate === 'string' && closedDate ? closedDate : todayIsoMock();
+      debt.closed_at = typeof closedDate === 'string' && closedDate ? closedDate : todayIso();
       debt.is_closed = true;
       debt.updated_at = nowIso();
       saveDb(db);
@@ -2721,7 +2707,7 @@ export function createMockHandlers(): Record<string, Handler> {
       if (!debt) throw new Error('Запись не найдена');
       if (debt.status === 'archived') throw new Error('Запись уже в архиве');
       debt.status = 'archived';
-      debt.archived_at = typeof archivedDate === 'string' && archivedDate ? archivedDate : todayIsoMock();
+      debt.archived_at = typeof archivedDate === 'string' && archivedDate ? archivedDate : todayIso();
       debt.is_closed = true;
       debt.updated_at = nowIso();
       saveDb(db);

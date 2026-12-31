@@ -221,7 +221,7 @@
     <div class="lock-card">
       <span class="lock-icon"><i data-lucide="lock-keyhole"></i></span>
       <h2 id="lockTitle">Moneta заблокирована</h2>
-      <p class="muted small">Введите PIN-код</p>
+      <p class="muted small" id="pinPrompt">Введите PIN-код</p>
       <div class="pin-dots" id="pinDots"><span></span><span></span><span></span><span></span><span></span><span></span></div>
       <div class="pin-error negative small" id="pinError" role="alert"></div>
       <div class="pin-pad" id="pinPad">
@@ -230,7 +230,7 @@
         <button data-key="7">7</button><button data-key="8">8</button><button data-key="9">9</button>
         <button data-key="back" aria-label="Стереть"><i data-lucide="delete"></i></button><button data-key="0">0</button><button data-key="check" aria-label="Ввод"><i data-lucide="check"></i></button>
       </div>
-      <p class="muted small">PIN хранится локально; при утере снять блокировку можно только удалением файла базы.</p>
+      <p class="muted small" id="pinHint">PIN-код хранится на этом устройстве. Восстановить забытый код нельзя.</p>
     </div>
   </div>
   <script type="module" src="/src/main.ts"></script>

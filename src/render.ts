@@ -372,14 +372,18 @@ async function renderHeatmap(): Promise<void> {
   const canGoNext = month < todayMonth;
   const monthTitle = new Date(y!, m! - 1, 15).toLocaleDateString('ru-RU', { month: 'long' });
 
-  let cells = '<span class="heatmap-cell empty-day"></span>'.repeat(firstDow);
+  const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+    .map((day) => `<span class="heatmap-weekday" aria-hidden="true">${day}</span>`).join('');
+  let cells = '<span class="heatmap-cell empty-day" aria-hidden="true"></span>'.repeat(firstDow);
   for (let day = 1; day <= daysTotal; day += 1) {
     const iso = `${month}-${String(day).padStart(2, '0')}`;
     const spent = byDay.get(iso) ?? 0;
     const future = iso > today;
-    const intensity = Math.min(1, spent / maxSpent);
-    const style = spent > 0 ? `background:color-mix(in srgb, var(--red) ${Math.round(18 + intensity * 74)}%, var(--bg3))` : '';
-    cells += `<span class="heatmap-cell ${future ? 'future' : spent > 0 ? '' : 'zero'}" style="${style}" title="${iso}: ${money(spent / 100)}">${day}</span>`;
+    // Keep dates readable at peak spending. Cells and legend share the same
+    // scale. A few large charges should leave small purchases distinguishable.
+    const ratio = spent / maxSpent;
+    const level = spent <= 0 ? 0 : ratio <= 0.1 ? 1 : ratio <= 0.3 ? 2 : ratio <= 0.6 ? 3 : 4;
+    cells += `<span class="heatmap-cell ${future ? 'future' : 'heat-' + level}" title="${iso}: ${money(spent / 100)}">${day}</span>`;
   }
   panel.innerHTML = `
     <div class="heatmap-title">
@@ -389,8 +393,8 @@ async function renderHeatmap(): Promise<void> {
         <button class="icon-button" id="heatmapNext" title="Следующий месяц" ${canGoNext ? '' : 'disabled'}><i data-lucide="chevron-right"></i></button>
       </span>
     </div>
-    <div class="heatmap-grid">${cells}</div>
-    <div class="heatmap-legend"><i style="background:var(--bg3)"></i><i style="background:color-mix(in srgb, var(--red) 30%, var(--bg3))"></i><i style="background:color-mix(in srgb, var(--red) 60%, var(--bg3))"></i><i style="background:color-mix(in srgb, var(--red) 92%, var(--bg3))"></i><span>меньше → больше</span></div>`;
+    <div class="heatmap-grid">${weekdays}${cells}</div>
+    <div class="heatmap-legend"><span>Меньше</span>${[0, 1, 2, 3, 4].map(level => `<i class="heat-${level}"></i>`).join('')}<span>Больше</span></div>`;
 
   const prev = panel.querySelector('#heatmapPrev');
   const next = panel.querySelector('#heatmapNext');

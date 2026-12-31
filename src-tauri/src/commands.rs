@@ -381,7 +381,9 @@ pub fn update_planned(
     id: i64,
     input: moneta_core::planned::PlannedInput,
 ) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
-    with_db(&state, |conn| moneta_core::planned::update(conn, id, &input))
+    with_db(&state, |conn| {
+        moneta_core::planned::update(conn, id, &input)
+    })
 }
 
 #[tauri::command]
@@ -397,7 +399,9 @@ pub fn set_planned_status(
     id: i64,
     status: String,
 ) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
-    with_db(&state, |conn| moneta_core::planned::set_status(conn, id, &status))
+    with_db(&state, |conn| {
+        moneta_core::planned::set_status(conn, id, &status)
+    })
 }
 
 /// Подтверждение запланированной операции: создаёт фактическую операцию
@@ -408,7 +412,9 @@ pub fn confirm_planned(
     id: i64,
 ) -> Result<moneta_core::planned::PlannedOperation, ErrorPayload> {
     let today = today_local();
-    with_db(&state, |conn| moneta_core::planned::confirm(conn, id, &today))
+    with_db(&state, |conn| {
+        moneta_core::planned::confirm(conn, id, &today)
+    })
 }
 
 /// Финансовый календарь за период [from, to].
@@ -432,7 +438,9 @@ pub fn forecast_days(
 ) -> Result<moneta_core::forecast::Forecast, ErrorPayload> {
     let today = today_local();
     let horizon = days.unwrap_or(30).clamp(1, 365);
-    with_db(&state, |conn| moneta_core::forecast::forecast(conn, &today, horizon))
+    with_db(&state, |conn| {
+        moneta_core::forecast::forecast(conn, &today, horizon)
+    })
 }
 
 // ---------- Шаблоны операций ----------
@@ -458,7 +466,9 @@ pub fn update_template(
     id: i64,
     input: moneta_core::templates::TemplateInput,
 ) -> Result<moneta_core::templates::OperationTemplate, ErrorPayload> {
-    with_db(&state, |conn| moneta_core::templates::update(conn, id, &input))
+    with_db(&state, |conn| {
+        moneta_core::templates::update(conn, id, &input)
+    })
 }
 
 #[tauri::command]
@@ -507,7 +517,9 @@ pub fn set_categorization_rule_active(
     id: i64,
     active: bool,
 ) -> Result<moneta_core::rules::CategorizationRule, ErrorPayload> {
-    with_db(&state, |conn| moneta_core::rules::set_active(conn, id, active))
+    with_db(&state, |conn| {
+        moneta_core::rules::set_active(conn, id, active)
+    })
 }
 
 #[tauri::command]
@@ -526,7 +538,9 @@ pub fn transaction_history(
     state: State<'_, AppState>,
     transaction_id: i64,
 ) -> Result<Vec<moneta_core::rules::TransactionHistoryEntry>, ErrorPayload> {
-    with_db(&state, |conn| moneta_core::rules::list_history(conn, transaction_id))
+    with_db(&state, |conn| {
+        moneta_core::rules::list_history(conn, transaction_id)
+    })
 }
 
 // ---------- Анализ привычек ----------
@@ -534,9 +548,13 @@ pub fn transaction_history(
 /// Отчёт о финансовых привычках: динамика месяцев, растущие категории,
 /// необычные операции, повторяющиеся траты, бюджет и итог.
 #[tauri::command]
-pub fn habits_report(state: State<'_, AppState>) -> Result<moneta_core::habits::HabitsReport, ErrorPayload> {
+pub fn habits_report(
+    state: State<'_, AppState>,
+) -> Result<moneta_core::habits::HabitsReport, ErrorPayload> {
     let today = today_local();
-    with_db(&state, |conn| moneta_core::habits::habits_report(conn, &today))
+    with_db(&state, |conn| {
+        moneta_core::habits::habits_report(conn, &today)
+    })
 }
 
 // ---------- Сценарии финансового моделирования ----------
@@ -894,11 +912,17 @@ pub fn export_report(
     format: String,
     path: String,
 ) -> Result<usize, ErrorPayload> {
-    let (from, to, title) = moneta_core::reports::period_bounds(&kind, &value)
-        .map_err(ErrorPayload::from)?;
+    let (from, to, title) =
+        moneta_core::reports::period_bounds(&kind, &value).map_err(ErrorPayload::from)?;
     with_db(&state, |conn| match format.as_str() {
         "pdf" => {
-            moneta_core::reports::export_pdf_report(conn, std::path::Path::new(&path), &from, &to, &title)?;
+            moneta_core::reports::export_pdf_report(
+                conn,
+                std::path::Path::new(&path),
+                &from,
+                &to,
+                &title,
+            )?;
             Ok(0)
         }
         "csv" => moneta_core::reports::export_csv_report(
@@ -963,8 +987,7 @@ pub fn restore_database_encrypted(
         .db
         .lock()
         .map_err(|_| MonetaError::msg("База данных недоступна"))?;
-    let report =
-        backup::restore_encrypted_from(&db_path, std::path::Path::new(&path), &password)?;
+    let report = backup::restore_encrypted_from(&db_path, std::path::Path::new(&path), &password)?;
     *guard = moneta_core::migrations::open_and_migrate(&db_path)?;
     Ok(report.pre_restore_backup.to_string_lossy().into_owned())
 }

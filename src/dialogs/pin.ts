@@ -19,6 +19,7 @@ export function pinPromptDialog(title: string, label: string): Promise<string | 
            <button type="submit" class="primary-button">Продолжить</button>
          </div>
        </form>`,
+      () => resolve(null),
     );
     const el = document.body.lastElementChild as HTMLElement;
     const input = el.querySelector('#pinInput') as HTMLInputElement;
@@ -85,6 +86,7 @@ export function pinMenuDialog(): Promise<'set' | 'remove' | null> {
          <button class="danger-button" data-remove>Удалить PIN</button>
          <button class="primary-button" data-set>Установить / сменить</button>
        </div>`,
+      () => resolve(null),
     );
     const el = document.body.lastElementChild as HTMLElement;
     el.querySelector('[data-no]')?.addEventListener('click', () => {

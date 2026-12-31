@@ -9,7 +9,7 @@
 import { core } from '@tauri-apps/api';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
-import { open, save, ask } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import { api, configureInvoke, type Transaction, type TransactionInput } from './services/api';
 import {
   checkForUpdate,
@@ -18,7 +18,7 @@ import {
   startUpdateChecks,
   updateState,
 } from './services/updater';
-import { currentMonth, money, monthTitle, shiftMonth, todayIso } from './format';
+import { currentMonth, money, monthTitle, parseMinor, shiftMonth, todayIso } from './format';
 import {
   bootstrapStore,
   budgetFor,
@@ -43,11 +43,12 @@ import {
   applyCreated,
   applyDeleted,
   applyUpdated,
+  history,
   loadFirstPage,
   loadMore,
   reloadWindow,
 } from './history';
-import { openPlannedDialog, refreshCalendar, setCalendarDays } from './calendar';
+import { onCalendarTransaction, openPlannedDialog, refreshCalendar, setCalendarDays } from './calendar';
 import {
   accountsManagerDialog,
   confirmDialog,
@@ -67,6 +68,7 @@ import {
   transferDialog,
 } from './dialogs';
 import { maybeLock } from './lock';
+import { activeBackdrop, openPanelModal, restoreModalFocus, syncModalLayers, trapDialogTab } from './dialogs/modal';
 import { $, $$, escapeHtml, renderIcons, toast, toastWithAction } from './ui';
 
 // ---- Инициализация транспорта ----
@@ -90,7 +92,7 @@ function setupWindowChrome(): void {
   document.documentElement.classList.add('tauri');
   const appWindow = getCurrentWindow();
   document.getElementById('winMinimize')?.addEventListener('click', () => void appWindow.minimize());
-  // Крестик закрывает окно и завершает приложение.
+  document.getElementById('winMaximize')?.addEventListener('click', () => void appWindow.toggleMaximize());
   document.getElementById('winClose')?.addEventListener('click', () => void appWindow.close());
 }
 
@@ -104,15 +106,18 @@ function applyTheme(theme: string): void {
   const state = document.getElementById('themeState');
   if (state) state.textContent = light ? 'Светлая' : 'Тёмная';
   const icon = document.getElementById('themeIcon');
-  if (icon) icon.setAttribute('data-lucide', light ? 'sun' : 'moon');
+  if (icon) {
+    icon.innerHTML = `<i data-lucide="${light ? 'sun' : 'moon'}"></i>`;
+    renderIcons(icon);
+  }
 }
 
 async function editTheme(): Promise<void> {
   if (!store.settings) return;
   const next = store.settings.theme === 'light' ? 'dark' : 'light';
-  store.settings.theme = next;
   try {
-    await api.saveSettings(store.settings);
+    await saveSettings({ theme: next });
+    $<HTMLButtonElement>('#themeSetting').focus({ preventScroll: true });
     applyTheme(next);
     toast(`Тема: ${next === 'light' ? 'светлая' : 'тёмная'}`);
   } catch (err) {
@@ -137,7 +142,9 @@ function syncMonthLabels(): void {
 /** Приводит подсветку «Расход/Доход» в форме к текущему selectedType. */
 function syncTypeSwitch(): void {
   $$('#transactionForm .type-switch button').forEach((b) => {
-    b.classList.toggle('selected', (b as HTMLElement).dataset.type === selectedType);
+    const selected = (b as HTMLElement).dataset.type === selectedType;
+    b.classList.toggle('selected', selected);
+    b.setAttribute('aria-pressed', String(selected));
   });
 }
 
@@ -145,11 +152,17 @@ function syncTypeSwitch(): void {
 
 function setPage(name: string): void {
   $$('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
-  $$('.nav-item').forEach((b) => b.classList.toggle('active', (b as HTMLElement).dataset.page === name));
-  $('.page.active')?.scrollTo(0, 0);
+  $$('.nav-item').forEach((b) => {
+    const active = (b as HTMLElement).dataset.page === name;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  $('.page.active').scrollTo(0, 0);
+  $<HTMLElement>('.page.active h1').focus({ preventScroll: true });
   renderIcons();
   if (name === 'analytics') {
-    void renderAnalytics(analyticsPeriod);
+    void renderAnalytics(analyticsPeriod).catch(() => toast('Не удалось загрузить аналитику'));
     void import('./habits-view').then((m) => m.renderHabits());
   }
   if (name === 'budget') void renderBudget();
@@ -169,69 +182,73 @@ async function refreshAll(opts?: { skipTransactions?: boolean }): Promise<void> 
   invalidateAnalytics();
   if (!opts?.skipTransactions) await reloadWindow();
   await renderHome();
-  await renderTransactions();
   renderCategoryFilterOptions();
   renderAccountFilterOptions();
+  await renderTransactions();
   syncMonthLabels();
   await renderBudget();
   const active = $('.page.active')?.id.replace('page-', '');
-  if (active === 'analytics') await renderAnalytics(analyticsPeriod);
+  if (active === 'analytics') {
+    await renderAnalytics(analyticsPeriod);
+    await import('./habits-view').then((module) => module.renderHabits());
+  }
 }
 
 /** Удаление операции: строка убирается из окна на месте, без перезагрузки истории. */
-function afterTransactionRemoved(id: number): void {
-  void applyDeleted(id).then(() => refreshAll({ skipTransactions: true }));
+async function afterTransactionRemoved(id: number): Promise<void> {
+  await applyDeleted(id);
+  await refreshAll({ skipTransactions: true });
 }
 
 /** Восстановление операции (undo): строка вставляется в окно на месте. */
-function afterTransactionRestored(tx: Transaction): void {
-  void applyCreated(tx).then(() => refreshAll({ skipTransactions: true }));
+async function afterTransactionRestored(tx: Transaction): Promise<void> {
+  await applyCreated(tx);
+  await refreshAll({ skipTransactions: true });
 }
 
 // ---- Модальное окно операции ----
 
-/** Пометка «категория угадана» над выбором категории (автокатегории). */
 let suggestTimer: number | null = null;
+let suggestionRequest = 0;
+let transactionOpener: HTMLElement | null = null;
+let savingTransaction = false;
 
-/** Автокатегории (П-18): по заметке ищем категорию в истории операций.
- *  Если в истории такая заметка чаще всего была в одной категории —
- *  выбираем её автоматически и показываем, откуда взялась. */
-async function suggestCategoryByNote(): Promise<void> {
-  if (editingTransactionId) return; // при правке категорию не подменяем
-  const note = ($('#noteInput') as HTMLInputElement).value;
-  const hint = $('#categoryHint');
-  if (!note.trim()) {
-    hint.classList.add('hidden');
-    return;
-  }
-  try {
-    const suggestion = await api.suggestCategory(selectedType, note, selectedAccountId);
-    if (!suggestion) {
-      hint.classList.add('hidden');
-      return;
-    }
-    // Подсказка актуальна, только если форма всё ещё открыта и тип не сменился.
-    if (!$('#modalBackdrop').classList.contains('open')) return;
-    const stillCurrent = note === ($('#noteInput') as HTMLInputElement).value;
-    if (!stillCurrent) return;
-    selectedCategoryId = suggestion.category_id;
-    renderCategoryPicker(selectedType, selectedCategoryId);
-    const origin =
-      suggestion.source === 'rule'
-        ? 'по правилу категоризации'
-        : `по истории (${suggestion.matches} ${suggestion.matches === 1 ? 'операция' : 'операции'})`;
-    hint.innerHTML = `<i data-lucide="sparkles"></i> Категория «${escapeHtml(suggestion.category_name)}» выбрана ${origin}`;
-    hint.classList.remove('hidden');
-    renderIcons();
-  } catch {
-    hint.classList.add('hidden');
-  }
+function clearSuggestion(): void {
+  ++suggestionRequest;
+  if (suggestTimer !== null) window.clearTimeout(suggestTimer);
+  suggestTimer = null;
+  $('#categoryHint').classList.add('hidden');
+}
+
+function markSelection(selector: string, value: string): void {
+  $$<HTMLButtonElement>(selector).forEach((button) => {
+    const selected = (button.dataset.category ?? button.dataset.account) === value;
+    button.classList.toggle('selected', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
 }
 
 function scheduleSuggest(): void {
-  if (suggestTimer !== null) window.clearTimeout(suggestTimer);
-  // Отложенный запрос: не дёргаем backend на каждую букву.
-  suggestTimer = window.setTimeout(() => void suggestCategoryByNote(), 350);
+  clearSuggestion();
+  const note = $<HTMLInputElement>('#noteInput').value;
+  if (editingTransactionId != null || !note.trim()) return;
+  const request = suggestionRequest;
+  const type = selectedType;
+  const account = selectedAccountId;
+  suggestTimer = window.setTimeout(async () => {
+    try {
+      const suggestion = await api.suggestCategory(type, note, account);
+      if (request !== suggestionRequest || !suggestion || !visibleCategories(type).some((c) => c.id === suggestion.category_id)) return;
+      selectedCategoryId = suggestion.category_id;
+      markSelection('#categoryPicker [data-category]', String(selectedCategoryId));
+      const origin = suggestion.source === 'rule' ? 'по правилу категоризации' : 'по похожим операциям';
+      const hint = $('#categoryHint');
+      hint.textContent = `Категория «${suggestion.category_name}» выбрана ${origin}`;
+      hint.classList.remove('hidden');
+    } catch {
+      // Подсказка необязательна для сохранения операции.
+    }
+  }, 350);
 }
 
 function openModal(
@@ -239,6 +256,8 @@ function openModal(
   editing?: Transaction,
   prefill?: { type: 'expense' | 'income'; category_id: number; account_id: number | null; amount_rubles: string | null; note: string },
 ): void {
+  if (activeBackdrop()) return;
+  transactionOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   // Для новой операции сохраняем последний выбранный тип (доход/расход),
   // а поля формы всегда очищаем — старые значения не должны переноситься.
   selectedType = editing?.type ?? type ?? selectedType;
@@ -255,109 +274,109 @@ function openModal(
       : '';
   ($('#dateInput') as HTMLInputElement).value = editing ? editing.date : todayIso();
   ($('#noteInput') as HTMLInputElement).value = editing ? editing.note : (prefill?.note ?? '');
-  // Автокатегории: новая операция начинается без подсказки.
-  if (suggestTimer !== null) window.clearTimeout(suggestTimer);
-  $('#categoryHint').classList.add('hidden');
+  clearSuggestion();
+  $('#transactionError').textContent = '';
   syncTypeSwitch();
   selectedCategoryId = editing?.category_id ?? prefill?.category_id ?? null;
   selectedCategoryId = renderCategoryPicker(selectedType, selectedCategoryId);
   if (prefill?.account_id != null && !editing) selectedAccountId = prefill.account_id;
-  selectedAccountId = renderAccountPicker(selectedAccountId);
+  selectedAccountId = renderAccountPicker(selectedAccountId, editing?.account_id);
   const backdrop = $('#modalBackdrop');
-  backdrop.classList.remove('hidden');
-  // Появление с анимацией: класс open в следующем кадре.
-  requestAnimationFrame(() => backdrop.classList.add('open'));
-  renderIcons();
-  ($('#amountInput') as HTMLInputElement).focus();
+  backdrop.classList.remove('hidden', 'closing');
+  syncModalLayers();
+  requestAnimationFrame(() => {
+    if (!backdrop.classList.contains('closing')) backdrop.classList.add('open');
+  });
+  renderIcons(backdrop);
+  $<HTMLElement>('#modalBackdrop .modal').scrollTop = 0;
+  $<HTMLInputElement>('#amountInput').focus();
 }
 
 function closeModal(): void {
+  if (savingTransaction) return;
   const backdrop = $('#modalBackdrop');
+  if (activeBackdrop() !== backdrop) return;
   backdrop.classList.remove('open');
+  backdrop.classList.add('closing');
+  clearSuggestion();
+  syncModalLayers();
   window.setTimeout(() => {
-    if (!backdrop.classList.contains('open')) backdrop.classList.add('hidden');
-  }, 260);
+    if (backdrop.classList.contains('closing')) backdrop.classList.add('hidden');
+  }, 240);
   editingTransactionId = null;
+  restoreModalFocus(transactionOpener);
+  transactionOpener = null;
 }
 
-/** Есть ли поверх интерфейса диалоговое окно (dialogs/modal.ts). */
-function dialogOpen(): boolean {
-  return document.body.querySelector('.modal-backdrop') !== null;
-}
-
-/** Д-5: Esc закрывает только верхнее окно. Диалог поверх основной модалки
- *  перехватывает Escape на фазе захвата и останавливает распространение,
- *  поэтому до этого обработчика событие не доходит; здесь страховка на
- *  случай рассинхрона. */
-function onGlobalKeydown(e: KeyboardEvent): void {
-  if (e.key !== 'Escape') return;
-  if ($('#modalBackdrop').classList.contains('open') && !dialogOpen()) {
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if (activeBackdrop()?.id !== 'modalBackdrop') return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopImmediatePropagation();
     closeModal();
-    e.stopImmediatePropagation();
-  }
-}
-
-/** Д-5: ловушка фокуса основной модалки — Tab не уводит курсор в разметку
- *  под окном (как в dialogs/modal.ts). */
-function trapMainModalFocus(e: KeyboardEvent): void {
-  if (e.key !== 'Tab' || !$('#modalBackdrop').classList.contains('open')) return;
-  const modal = $('#modalBackdrop .modal') as HTMLElement | null;
-  if (!modal) return;
-  const items = Array.from(
-    modal.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]:not([tabindex="-1"])'),
-  ).filter((el) => !el.hasAttribute('disabled'));
-  if (!items.length) return;
-  const first = items[0]!;
-  const last = items[items.length - 1]!;
-  const active = document.activeElement;
-  if (e.shiftKey && (active === first || !modal.contains(active))) {
-    e.preventDefault();
-    last.focus();
-  } else if (!e.shiftKey && active === last) {
-    e.preventDefault();
-    first.focus();
+  } else {
+    trapDialogTab(event, $<HTMLElement>('#modalBackdrop .modal'));
   }
 }
 
 async function submitTransaction(e: Event): Promise<void> {
   e.preventDefault();
-  const amount = ($('#amountInput') as HTMLInputElement).value.trim();
+  if (savingTransaction) return;
+  const amountField = $<HTMLInputElement>('#amountInput');
+  const amount = amountField.value.trim();
+  const minor = parseMinor(amount);
+  const error = $('#transactionError');
+  error.textContent = '';
+  if (minor == null || minor <= 0) {
+    error.textContent = 'Введите сумму от 0,01 до 100 000 000 ₽, до двух знаков после запятой.';
+    amountField.focus();
+    return;
+  }
   const date = ($('#dateInput') as HTMLInputElement).value;
   const note = ($('#noteInput') as HTMLInputElement).value.trim();
   if (!selectedCategoryId) {
-    toast('Выберите категорию');
+    error.textContent = 'Выберите категорию';
     return;
   }
   if (!date) {
-    toast('Выберите дату');
+    error.textContent = 'Выберите дату';
     return;
   }
   const input: TransactionInput = {
     type: selectedType,
     category_id: selectedCategoryId,
-    amount_rubles: amount,
+    amount_rubles: String(minor / 100),
     date,
     note,
     account_id: selectedAccountId,
   };
+  const submit = $<HTMLButtonElement>('#submitTransaction');
+  savingTransaction = true;
+  submit.disabled = true;
+  clearSuggestion();
+  const editingId = editingTransactionId;
   try {
-    if (editingTransactionId) {
-      const updated = await api.updateTransaction(editingTransactionId, input);
-      // Строка обновляется в загруженном окне на месте — без перезагрузки истории.
-      await applyUpdated(updated);
-      toast('Операция обновлена');
+    if (editingId != null) {
+      await applyUpdated(await api.updateTransaction(editingId, input));
     } else {
-      const created = await api.createTransaction(input);
-      await applyCreated(created);
-      toast('Операция добавлена');
+      await applyCreated(await api.createTransaction(input));
     }
-    closeModal();
-    await refreshAll({ skipTransactions: true });
-    // Предупреждение о бюджете месяца, к которому относится операция
-    // (раньше проверялся выбранный в приложении месяц — «не тот»).
-    if (input.type === 'expense') await warnIfBudgetExceeded(input.date.slice(0, 7));
   } catch (err) {
-    toast(err instanceof Error ? err.message : 'Не удалось сохранить операцию');
+    error.textContent = err instanceof Error ? err.message : 'Не удалось сохранить операцию';
+    return;
+  } finally {
+    savingTransaction = false;
+    submit.disabled = false;
+    if (error.textContent) submit.focus();
+  }
+
+  closeModal();
+  toast(editingId == null ? 'Операция добавлена' : 'Операция обновлена');
+  try {
+    await refreshAll({ skipTransactions: true });
+    if (input.type === 'expense') await warnIfBudgetExceeded(input.date.slice(0, 7));
+  } catch {
+    toast('Операция сохранена. Не удалось обновить экран');
   }
 }
 
@@ -592,31 +611,55 @@ async function copyBudgetToNextMonth(): Promise<void> {
   }
 }
 
-async function editCurrency(): Promise<void> {
+function editCurrency(): void {
+  openPanelModal('Валюта', '<p class="dialog-text">Операции и балансы в Moneta хранятся в российских рублях (₽).</p>');
+}
+
+async function saveSettings(change: Partial<NonNullable<typeof store.settings>>): Promise<void> {
   if (!store.settings) return;
-  // Первая версия поддерживает только RUB — честно сообщаем об этом.
-  const ok = await ask(
-    'В этой версии Moneta используется валюта RUB (₽). Поддержка других валют появится в следующих версиях. Продолжить с RUB?',
-    { title: 'Валюта', kind: 'info' },
-  );
-  if (ok) {
-    store.settings.currency = 'RUB';
-    store.settings.currency_symbol = '₽';
-    await api.saveSettings(store.settings);
-    toast('Валюта: RUB ₽');
+  const themeToggle = $<HTMLButtonElement>('#themeSetting');
+  const notificationsToggle = $<HTMLInputElement>('#notificationsSetting');
+  themeToggle.disabled = true;
+  notificationsToggle.disabled = true;
+  const next = { ...store.settings, ...change };
+  try {
+    await api.saveSettings(next);
+    store.settings = next;
+  } finally {
+    themeToggle.disabled = false;
+    notificationsToggle.disabled = false;
   }
 }
 
 async function toggleNotifications(e: Event): Promise<void> {
   if (!store.settings) return;
-  const checked = (e.target as HTMLInputElement).checked;
-  store.settings.budget_notifications = checked;
+  const toggle = e.target as HTMLInputElement;
   try {
-    await api.saveSettings(store.settings);
-    toast(checked ? 'Уведомления включены' : 'Уведомления выключены');
+    await saveSettings({ budget_notifications: toggle.checked });
+    toast(toggle.checked ? 'Уведомления включены' : 'Уведомления выключены');
   } catch (err) {
+    toggle.checked = store.settings.budget_notifications;
     toast(err instanceof Error ? err.message : 'Не удалось сохранить настройку');
   }
+}
+
+function showExtraFilters(show: boolean): void {
+  $('#extraFilters').classList.toggle('hidden', !show);
+  $('#filterToggle').setAttribute('aria-expanded', String(show));
+}
+
+function selectHistoryType(type: string): void {
+  $$<HTMLButtonElement>('#transactionFilters button').forEach((button) => {
+    const selected = button.dataset.filter === type;
+    button.classList.toggle('selected', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+}
+
+function resetHistoryFilter(): void {
+  $$<HTMLSelectElement>('#extraFilters select').forEach((select) => { select.value = 'all'; });
+  $<HTMLInputElement>('#transactionSearch').value = '';
+  selectHistoryType('all');
 }
 
 // ---- Обработчики ----
@@ -638,29 +681,32 @@ function bindEvents(): void {
     if (e.target === $('#modalBackdrop')) closeModal();
   });
   document.addEventListener('keydown', onGlobalKeydown, true);
-  document.addEventListener('keydown', trapMainModalFocus);
   $$('#transactionForm .type-switch button').forEach((b) =>
     b.addEventListener('click', () => {
       selectedType = (b as HTMLElement).dataset.type as 'income' | 'expense';
       syncTypeSwitch();
       selectedCategoryId = renderCategoryPicker(selectedType, selectedCategoryId);
+      scheduleSuggest();
     }),
   );
   $('#categoryPicker').addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-category]') as HTMLElement | null;
     if (!btn) return;
     selectedCategoryId = Number(btn.dataset.category);
-    renderCategoryPicker(selectedType, selectedCategoryId);
+    clearSuggestion();
+    markSelection('#categoryPicker [data-category]', String(selectedCategoryId));
   });
   $('#accountPicker').addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-account]') as HTMLElement | null;
     if (!btn) return;
     selectedAccountId = Number(btn.dataset.account);
-    renderAccountPicker(selectedAccountId);
+    markSelection('#accountPicker [data-account]', String(selectedAccountId));
+    scheduleSuggest();
   });
   $('#transactionForm').addEventListener('submit', submitTransaction);
   // Автокатегории: подсказка по заметке с задержкой.
   $('#noteInput').addEventListener('input', scheduleSuggest);
+  $('#amountInput').addEventListener('input', () => { $('#transactionError').textContent = ''; });
 
   // Переводы (операции не меняются — окно истории не перезагружаем)
   $('#transferBtn').addEventListener('click', async () => {
@@ -672,7 +718,7 @@ function bindEvents(): void {
   $('#transactionFilters').addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement).closest('[data-filter]');
     if (!btn) return;
-    $$('#transactionFilters button').forEach((x) => x.classList.toggle('selected', x === btn));
+    selectHistoryType((btn as HTMLElement).dataset.filter ?? 'all');
     void renderTransactions();
   });
   let searchTimer: number | null = null;
@@ -681,16 +727,14 @@ function bindEvents(): void {
     searchTimer = window.setTimeout(() => void renderTransactions(), 300);
   });
   $('#clearSearch').addEventListener('click', () => {
-    ($('#transactionSearch') as HTMLInputElement).value = '';
+    const search = $<HTMLInputElement>('#transactionSearch');
+    search.value = '';
+    search.focus();
     void renderTransactions();
   });
-  $('#filterToggle').addEventListener('click', () => $('#extraFilters').classList.toggle('hidden'));
+  $('#filterToggle').addEventListener('click', () => showExtraFilters($('#extraFilters').classList.contains('hidden')));
   $('#resetFilters').addEventListener('click', () => {
-    ($('#categoryFilter') as HTMLSelectElement).value = 'all';
-    ($('#accountFilter') as HTMLSelectElement).value = 'all';
-    ($('#periodFilter') as HTMLSelectElement).value = 'all';
-    ($('#transactionSearch') as HTMLInputElement).value = '';
-    $$('#transactionFilters button').forEach((b) => b.classList.toggle('selected', (b as HTMLElement).dataset.filter === 'all'));
+    resetHistoryFilter();
     void renderTransactions();
   });
   $('#categoryFilter').addEventListener('change', () => void renderTransactions());
@@ -718,7 +762,7 @@ function bindEvents(): void {
     const row = target.closest('.transaction-row') as HTMLElement | null;
     if (!row) return;
     const id = Number(row.dataset.id);
-    const tx = store.transactions.find((t) => t.id === id);
+    const tx = history.items.find((t) => t.id === id);
     if (!tx) return;
     transactionDetails(tx, (t) => openModal(t.type, t), () => afterTransactionRemoved(tx.id), afterTransactionRestored);
   });
@@ -733,24 +777,19 @@ function bindEvents(): void {
     const row = (e.target as HTMLElement).closest('.transaction-row') as HTMLElement | null;
     if (!row) return;
     const id = Number(row.dataset.id);
-    const tx = store.transactions.find((t) => t.id === id);
+    const tx = store.recentTransactions.find((t) => t.id === id);
     if (!tx) return;
-    setPage('transactions');
     transactionDetails(tx, (t) => openModal(t.type, t), () => afterTransactionRemoved(tx.id), afterTransactionRestored);
   });
 
   // Счета: клик по карточке → операции этого счёта
   $('#accountStrip').addEventListener('click', (e) => {
-    const more = (e.target as HTMLElement).closest('#accountsMore') as HTMLElement | null;
-    if (more) {
-      accountsManagerDialog(() => void refreshAll());
-      return;
-    }
     const chip = (e.target as HTMLElement).closest('[data-account]') as HTMLElement | null;
     if (!chip) return;
     const id = Number(chip.dataset.account);
     setPage('transactions');
-    $('#extraFilters').classList.remove('hidden');
+    resetHistoryFilter();
+    showExtraFilters(true);
     ($('#accountFilter') as HTMLSelectElement).value = String(id);
     void renderTransactions();
   });
@@ -761,7 +800,10 @@ function bindEvents(): void {
     const btn = (e.target as HTMLElement).closest('[data-period]');
     if (!btn) return;
     analyticsPeriod = (btn as HTMLElement).dataset.period as 'week' | 'month' | 'quarter' | 'year';
-    document.querySelectorAll('#analyticsPeriod button').forEach((x) => x.classList.toggle('selected', x === btn));
+    $$('#analyticsPeriod button').forEach((x) => {
+      x.classList.toggle('selected', x === btn);
+      x.setAttribute('aria-pressed', String(x === btn));
+    });
     void renderAnalytics(analyticsPeriod);
   });
 
@@ -788,28 +830,50 @@ function bindEvents(): void {
     }
   });
   $('#addCategoryLimit').addEventListener('click', async () => {
-    const limits = await categoryBudgetsFor(store.month);
-    const candidates = visibleCategories('expense').filter((c) => !limits.some((l) => l.category_id === c.id));
-    if (!candidates.length) {
-      toast('У всех категорий расходов уже есть лимиты');
-      return;
-    }
-    const name = await promptDialog('Категория', `Название из списка: ${candidates.map((c) => c.name).join(', ')}`);
-    if (name === null) return;
-    const category = candidates.find((c) => c.name.toLowerCase() === name.trim().toLowerCase());
-    if (!category) {
-      toast('Категория не найдена или лимит ей уже задан');
-      return;
-    }
-    const amount = await promptDialog('Лимит категории', 'Лимит в рублях', '3000');
-    if (amount === null) return;
     try {
-      await api.setCategoryBudgetLimit(store.month, category.id, amount.replace(',', '.'));
-      invalidateAnalytics();
-      await renderBudget();
-      toast('Лимит категории обновлён');
+      const month = store.month;
+      const limits = await categoryBudgetsFor(month);
+      const candidates = visibleCategories('expense').filter((c) => !limits.some((l) => l.category_id === c.id));
+      if (!candidates.length) {
+        toast('У всех категорий расходов уже есть лимиты');
+        return;
+      }
+      const options = candidates.map((category) => `<option value="${category.id}">${escapeHtml(category.name)}</option>`).join('');
+      const dialog = openPanelModal('Лимит категории', `<form id="categoryLimitForm">
+        <label class="field-label" for="budgetCategoryChoice">Категория</label>
+        <select id="budgetCategoryChoice" class="dialog-select" autofocus>${options}</select>
+        <label class="field-label" for="budgetCategoryAmount">Лимит в рублях</label>
+        <input id="budgetCategoryAmount" class="dialog-input" inputmode="decimal" required>
+        <div class="dialog-buttons"><button type="button" class="secondary-button" data-close>Отмена</button><button type="submit" class="primary-button">Сохранить</button></div>
+      </form>`);
+      const form = $<HTMLFormElement>('#categoryLimitForm');
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const category = Number($<HTMLSelectElement>('#budgetCategoryChoice', form).value);
+        const field = $<HTMLInputElement>('#budgetCategoryAmount', form);
+        const amount = parseMinor(field.value);
+        if (amount == null || amount <= 0) {
+          field.setCustomValidity('Введите положительную сумму в рублях с точностью до копеек.');
+          field.reportValidity();
+          field.addEventListener('input', () => field.setCustomValidity(''), { once: true });
+          return;
+        }
+        const submit = $<HTMLButtonElement>('[type="submit"]', form);
+        if (submit.disabled) return;
+        submit.disabled = true;
+        try {
+          await api.setCategoryBudgetLimit(month, category, String(amount / 100));
+          dialog.close();
+          invalidateAnalytics();
+          await renderBudget();
+          toast('Лимит категории обновлён');
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Не удалось сохранить лимит');
+          submit.disabled = false;
+        }
+      });
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Не удалось сохранить лимит');
+      toast(err instanceof Error ? err.message : 'Не удалось загрузить категории');
     }
   });
   $('#budgetCategories').addEventListener('click', async (e) => {
@@ -842,7 +906,8 @@ function bindEvents(): void {
   $('#exportData').addEventListener('click', () => void exportData());
   $('#importData').addEventListener('click', () => void importData());
   $('#importBankData').addEventListener('click', () => void importBankData());
-  $('#addPlanned').addEventListener('click', () => void openPlannedDialog());
+  $('#addPlanned').addEventListener('click', openPlannedDialog);
+  onCalendarTransaction(refreshAll);
   $('#templatesSetting').addEventListener('click', () => {
     import('./dialogs/templates').then((m) =>
       m.templatesDialog((prefill) => openModal(prefill.type, undefined, prefill)),
@@ -854,10 +919,10 @@ function bindEvents(): void {
   // Горячие клавиши (Этап F): N — новая операция, F — поиск по операциям.
   // Не срабатывают в полях ввода и при открытом диалоге.
   document.addEventListener('keydown', (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.isComposing || e.defaultPrevented) return;
     const target = e.target as HTMLElement;
     if (target.matches('input, textarea, select')) return;
-    if (dialogOpen() || !$('#modalBackdrop').classList.contains('hidden')) return;
+    if (activeBackdrop()) return;
     const key = e.key.toLowerCase();
     if (key === 'n' || key === 'т') {
       e.preventDefault();
@@ -930,6 +995,8 @@ function bindEvents(): void {
 // ---- Старт ----
 
 async function start(): Promise<void> {
+  let ready = false;
+  let pendingQuickAdd = false;
   if (!isTauri) {
     // Браузерное демо: тот же интерфейс команд на мок-хранилище,
     // чтобы вёрстку и сценарии можно было проверять без Tauri.
@@ -943,6 +1010,11 @@ async function start(): Promise<void> {
   } else {
     // Трей: событие «быстрое добавление» открывает форму операции.
     void listen('quick-add', () => {
+      if (!ready) {
+        pendingQuickAdd = true;
+        return;
+      }
+      if (activeBackdrop()) return;
       setPage('home');
       openModal();
     }).catch(() => undefined);
@@ -960,11 +1032,6 @@ async function start(): Promise<void> {
   startUpdateChecks();
   bindEvents();
 
-  if (!isTauri) {
-    // Пояснение для разработчика, открывшего интерфейс в браузере.
-    toast('Демо-режим браузера: backend доступен только в приложении');
-  }
-
   // Скелетоны вместо мигания пустоты до первой загрузки.
   $('#recentTransactions').innerHTML = staggerSkeleton();
   $('#allTransactions').innerHTML = staggerSkeleton();
@@ -972,8 +1039,8 @@ async function start(): Promise<void> {
 
   await bootstrapStore();
   if (store.loadError) {
-    $('#recentTransactions').innerHTML = `<div class="empty-state"><i data-lucide="triangle-alert"></i>${store.loadError}</div>`;
-    $('#allTransactions').innerHTML = `<div class="empty-state"><i data-lucide="triangle-alert"></i>${store.loadError}</div>`;
+    $('#recentTransactions').innerHTML = `<div class="empty-state"><i data-lucide="triangle-alert"></i>${escapeHtml(store.loadError)}</div>`;
+    $('#allTransactions').innerHTML = `<div class="empty-state"><i data-lucide="triangle-alert"></i>${escapeHtml(store.loadError)}</div>`;
     renderIcons();
     toastWithAction(store.loadError, { label: 'Ок', onClick: () => undefined });
     return;
@@ -1006,6 +1073,8 @@ async function start(): Promise<void> {
   await renderHome();
   await renderBudget();
   renderIcons();
+  ready = true;
+  if (pendingQuickAdd) openModal();
 }
 
 function staggerSkeleton(): string {

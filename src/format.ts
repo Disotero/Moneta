@@ -167,7 +167,7 @@ function parseIsoLocal(value: string): Date {
   return new Date(year!, month! - 1, day!, 12);
 }
 
-function shiftIsoDays(value: string, delta: number): string {
+export function shiftIsoDays(value: string, delta: number): string {
   const date = parseIsoLocal(value);
   date.setDate(date.getDate() + delta);
   return isoOf(date);

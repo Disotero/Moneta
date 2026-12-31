@@ -347,7 +347,12 @@ pub fn update(conn: &Connection, id: i64, input: &TransactionInput) -> MonetaRes
             "Тип операции не совпадает с типом выбранной категории",
         ));
     }
-    let account_id = crate::accounts::resolve_account(conn, input.account_id)?;
+    // Историческую запись можно исправить на её прежнем счёте даже после
+    // архивации. Перенос на другой счёт проходит обычную проверку.
+    let account_id = match input.account_id {
+        Some(id) if id == previous.account_id => id,
+        other => crate::accounts::resolve_account(conn, other)?,
+    };
 
     let affected = conn.execute(
         "UPDATE transactions SET type=?1, category_id=?2, account_id=?6, amount_minor=?3, \
@@ -904,6 +909,29 @@ mod tests {
 
     /// Фильтры (тип, категория, счёт, поиск, период) применяются ДО
     /// пагинации: total и итоги отражают весь отфильтрованный набор.
+    #[test]
+    fn archived_account_is_retained_on_edit_but_cannot_be_assigned() {
+        let conn = open_in_memory().unwrap();
+        let (cash, card) = cash_and_card(&conn);
+        let mut input = sample_input("expense", first_category(&conn, "expense"), "135");
+        input.account_id = Some(cash);
+        let current = create(&conn, &input).unwrap();
+        input.account_id = Some(card);
+        let old = create(&conn, &input).unwrap();
+        crate::accounts::set_archived(&conn, card, true).unwrap();
+
+        input.note = "Исправлено".into();
+        let edited = update(&conn, old.id, &input).unwrap();
+        assert_eq!(edited.account_id, card);
+        assert_eq!(edited.note, input.note);
+        assert!(update(&conn, current.id, &input).is_err());
+        assert_eq!(get(&conn, current.id).unwrap().account_id, cash);
+        assert!(create(&conn, &input).is_err());
+
+        input.account_id = Some(cash);
+        assert_eq!(update(&conn, old.id, &input).unwrap().account_id, cash);
+    }
+
     #[test]
     fn filters_apply_before_pagination() {
         let conn = open_in_memory().unwrap();

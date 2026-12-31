@@ -36,6 +36,8 @@ export function createIcons(root: ParentNode = document): void {
     const svgEl = span.firstElementChild;
     if (svgEl) {
       const clone = svgEl.cloneNode(true) as SVGElement;
+      clone.setAttribute('aria-hidden', 'true');
+      clone.setAttribute('focusable', 'false');
       clone.classList.add(...Array.from(el.classList));
       if (el.hasAttribute('style')) {
         clone.setAttribute('style', el.getAttribute('style') ?? '');

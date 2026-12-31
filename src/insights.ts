@@ -84,6 +84,7 @@ export function forecastInsight(
   const limitRub = budget && budget.total_limit_minor > 0 ? budget.total_limit_rubles : null;
 
   if (limitRub != null) {
+    if (spentRub > limitRub) return null;
     const diff = projectedTotal - limitRub;
     if (diff > 0) {
       const daysToSave = daysTotal - dayOfMonth;
@@ -92,7 +93,7 @@ export function forecastInsight(
         icon: 'trending-up',
         tone: 'warn',
         title: `Прогноз: перерасход ~${money(diff)} к концу месяца`,
-        text: `При темпе ${money(burnPerDay)}/день выйдет ${money(projectedTotal)} из ${money(limitRub)}. Экономьте ~${money(perDay)}/день, чтобы уложиться.`,
+        text: `При темпе ${money(burnPerDay)}/день выйдет ${money(projectedTotal)} из ${money(limitRub)}.${daysToSave > 0 ? ` Сократите траты примерно на ${money(perDay)} в день.` : ''}`,
       };
     }
     return {

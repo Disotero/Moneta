@@ -33,6 +33,7 @@ export function promptDialog(
            <button type="submit" class="primary-button">Сохранить</button>
          </div>
        </form>`,
+      () => resolve(null),
     );
     const el = document.body.lastElementChild as HTMLElement;
     const input = el.querySelector('#promptInput') as HTMLInputElement;

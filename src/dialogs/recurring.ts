@@ -159,6 +159,7 @@ export function recurringEditor(existing: RecurringTransaction | null): Promise<
          </div>
          <button class="primary-button wide submit-button" type="submit">${existing ? 'Сохранить' : 'Создать правило'}</button>
        </form>`,
+      () => resolve(false),
     );
     const el = document.body.lastElementChild as HTMLElement;
     let txType: 'expense' | 'income' = type;

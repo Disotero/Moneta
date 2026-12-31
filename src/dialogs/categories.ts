@@ -36,6 +36,7 @@ export function moveTransactionsDialog(
          <button class="secondary-button" data-no>Отмена</button>
          <button class="danger-button" data-yes>Удалить и перенести</button>
        </div>`,
+      () => resolve(null),
     );
     const el = document.body.lastElementChild as HTMLElement;
     el.querySelector('[data-no]')?.addEventListener('click', () => {
@@ -190,6 +191,7 @@ export async function categoryEditor(
          </div>
          <button class="primary-button wide submit-button" type="submit">${existing ? 'Сохранить' : 'Создать'}</button>
        </form>`,
+      () => resolve(false),
     );
     const el = document.body.lastElementChild as HTMLElement;
     let icon: string = existing?.icon ?? icons[0] ?? 'tag';

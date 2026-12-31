@@ -134,6 +134,7 @@ export function goalEditor(existing: Goal | null): Promise<boolean> {
          </div>
          <button class="primary-button wide submit-button" type="submit">${existing ? 'Сохранить' : 'Создать цель'}</button>
        </form>`,
+      () => resolve(false),
     );
     const el = document.body.lastElementChild as HTMLElement;
     let icon: string = existing?.icon ?? GOAL_ICONS[0] ?? 'piggy-bank';

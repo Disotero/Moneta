@@ -15,7 +15,7 @@ import { api } from '../services/api';
 export function reportsDialog(pickSaveFile: (ext: string[], defaultName: string) => Promise<string | null>): void {
   const month = currentMonth();
   const year = month.slice(0, 4);
-  openPanelModal(
+  const dialog = openPanelModal(
     'Финансовые отчёты',
     `<div class="reports-dialog">
        <p class="dialog-text small">Отчёт собирается из ваших данных: сводка, помесячная динамика, структура расходов, крупнейшие траты, обязательства и цели. PDF — полноценный документ, CSV — те же данные для таблиц.</p>
@@ -65,7 +65,7 @@ export function reportsDialog(pickSaveFile: (ext: string[], defaultName: string)
       if (!path) return;
       try {
         await api.exportReport(kind, value, format, path);
-        el.remove();
+        dialog.close();
         toast(format === 'pdf' ? 'PDF-отчёт сохранён' : 'CSV-отчёт сохранён');
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Не удалось сформировать отчёт');

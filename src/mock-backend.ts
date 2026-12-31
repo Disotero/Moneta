@@ -9,6 +9,7 @@
  * отсутствии window.__TAURI_INTERNALS__.
  */
 
+import { shiftIsoDays, shiftMonth } from './format';
 import type {
   Account,
   AccountInput,
@@ -1354,7 +1355,7 @@ function filterMockTransactions(db: MockDb, f: TransactionFilter): MockTransacti
     list = list.filter((t) => {
       const cat = db.categories.find((c) => c.id === t.category_id);
       const account = db.accounts.find((a) => a.id === t.account_id);
-      return `${cat?.name ?? ''} ${t.note} ${account?.name ?? ''}`.toLowerCase().includes(q);
+      return [cat?.name, t.note, account?.name].some((value) => value?.toLowerCase().includes(q));
     });
   }
   list.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
@@ -1745,11 +1746,11 @@ export function createMockHandlers(): Record<string, Handler> {
       const cat = db.categories.find((c) => c.id === inp.category_id);
       if (!cat) throw new Error('Категория не найдена');
       if (cat.type !== inp.type) throw new Error('Тип операции не совпадает с типом категории');
-      const account = resolveMockAccount(db, inp.account_id ?? null);
+      const accountId = inp.account_id === t.account_id ? t.account_id : resolveMockAccount(db, inp.account_id ?? null).id;
       Object.assign(t, {
         type: inp.type,
         category_id: inp.category_id,
-        account_id: account.id,
+        account_id: accountId,
         amount_minor: amount,
         date: inp.date,
         note: inp.note.trim(),
@@ -1822,10 +1823,20 @@ export function createMockHandlers(): Record<string, Handler> {
         buckets.set(key, bucket);
       });
       const points: TrendPoint[] = [];
-      Array.from(buckets.keys()).sort().forEach((key) => {
-        const b = buckets.get(key)!;
-        points.push({ bucket: key, income_minor: b.income, expense_minor: b.expense });
-      });
+      const append = (key: string) => {
+        const bucket = buckets.get(key);
+        points.push({ bucket: key, income_minor: bucket?.income ?? 0, expense_minor: bucket?.expense ?? 0 });
+      };
+      if (buckets.size > 0) {
+        if (grouping === 'day') {
+          for (let cursor = from; cursor <= to; cursor = shiftIsoDays(cursor, 1)) append(cursor);
+        } else if (grouping === 'month') {
+          const last = to.slice(0, 7);
+          for (let cursor = from.slice(0, 7); cursor <= last; cursor = shiftMonth(cursor, 1)) append(cursor);
+        } else {
+          [...buckets.keys()].sort().forEach(append);
+        }
+      }
       return points;
     },
 

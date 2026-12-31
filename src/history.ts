@@ -17,7 +17,6 @@
  */
 
 import { api, type Transaction, type TransactionFilter } from './services/api';
-import { store } from './store';
 import { currentMonth, monthBounds, shiftMonth, todayIso } from './format';
 
 /** Размер страницы по умолчанию (разумный дефолт; backend ограничивает 1..200). */
@@ -117,12 +116,6 @@ function insertSorted(tx: Transaction): void {
   const idx = history.items.findIndex((t) => compareDesc(tx, t) < 0);
   if (idx < 0) history.items.push(tx);
   else history.items.splice(idx, 0, tx);
-  syncStore();
-}
-
-/** Зеркало загруженного окна для главной ленты и поиска операции по id. */
-function syncStore(): void {
-  store.transactions = history.items;
 }
 
 /** Совпадение операции с фильтром — зеркало серверного filter_clause. */
@@ -135,7 +128,7 @@ export function matchesFilter(t: Transaction, f: HistoryFilter): boolean {
   if (from && t.date < from) return false;
   if (to && t.date > to) return false;
   const q = f.search.trim().toLowerCase();
-  if (q && !`${t.category_name} ${t.note} ${t.account_name}`.toLowerCase().includes(q)) return false;
+  if (q && ![t.category_name, t.note, t.account_name].some((value) => value.toLowerCase().includes(q))) return false;
   return true;
 }
 
@@ -147,6 +140,7 @@ function errorMessage(err: unknown): string {
 export async function loadFirstPage(): Promise<void> {
   const gen = ++generation;
   history.loading = true;
+  history.loadingMore = false;
   history.error = null;
   try {
     if (history.filter.type === 'transfer') {
@@ -162,7 +156,6 @@ export async function loadFirstPage(): Promise<void> {
       history.incomeMinor = page.income_minor;
       history.expenseMinor = page.expense_minor;
     }
-    syncStore();
   } catch (err) {
     if (gen === generation) history.error = errorMessage(err);
   } finally {
@@ -188,7 +181,6 @@ export async function loadMore(): Promise<void> {
     history.total = page.total;
     history.incomeMinor = page.income_minor;
     history.expenseMinor = page.expense_minor;
-    syncStore();
   } catch (err) {
     if (gen === generation) history.error = errorMessage(err);
   } finally {
@@ -218,8 +210,9 @@ async function refreshAggregates(): Promise<void> {
 
 /** Создана операция: вставляем в окно на месте, если подходит под фильтр. */
 export async function applyCreated(tx: Transaction): Promise<void> {
+  if (history.loading || history.loadingMore) return reloadWindow();
   const last = history.items[history.items.length - 1];
-  if (matchesFilter(tx, history.filter) && (!last || compareDesc(tx, last) <= 0)) {
+  if (matchesFilter(tx, history.filter) && (!historyHasMore() || !last || compareDesc(tx, last) <= 0)) {
     insertSorted(tx);
   }
   await refreshAggregates();
@@ -227,24 +220,22 @@ export async function applyCreated(tx: Transaction): Promise<void> {
 
 /** Обновлена операция: заменяем/убираем/вставляем строку на месте. */
 export async function applyUpdated(tx: Transaction): Promise<void> {
+  if (history.loading || history.loadingMore) return reloadWindow();
+  const last = history.items.at(-1);
+  const partial = historyHasMore();
   const idx = history.items.findIndex((t) => t.id === tx.id);
   if (idx >= 0) history.items.splice(idx, 1);
-  const last = history.items[history.items.length - 1];
-  if (matchesFilter(tx, history.filter) && (!last || compareDesc(tx, last) <= 0)) {
+  if (matchesFilter(tx, history.filter) && (!partial || !last || compareDesc(tx, last) <= 0)) {
     insertSorted(tx);
-  } else {
-    syncStore();
   }
   await refreshAggregates();
 }
 
 /** Удалена операция: убираем строку из окна, итоги обновляем агрегатом. */
 export async function applyDeleted(id: number): Promise<void> {
+  if (history.loading || history.loadingMore) return reloadWindow();
   const idx = history.items.findIndex((t) => t.id === id);
-  if (idx >= 0) {
-    history.items.splice(idx, 1);
-    syncStore();
-  }
+  if (idx >= 0) history.items.splice(idx, 1);
   await refreshAggregates();
 }
 
@@ -255,26 +246,29 @@ export async function applyDeleted(id: number): Promise<void> {
  */
 export async function reloadWindow(): Promise<void> {
   const gen = ++generation;
+  if (history.filter.type === 'transfer') return;
+  history.loading = true;
+  history.loadingMore = false;
   history.error = null;
-  if (history.filter.type === 'transfer') {
-    history.items = [];
-    history.total = 0;
-    history.incomeMinor = 0;
-    history.expenseMinor = 0;
-    syncStore();
-    return;
-  }
+  const filter = backendFilter(history.filter);
+  const limit = Math.max(HISTORY_PAGE_SIZE, history.items.length);
   try {
-    const limit = Math.max(HISTORY_PAGE_SIZE, history.items.length);
-    const page = await api.listTransactionsPage(backendFilter(history.filter), limit, 0);
+    let page = await api.listTransactionsPage(filter, Math.min(limit, 200), 0);
     if (gen !== generation) return;
-    history.items = page.items;
+    const items = [...page.items];
+    while (items.length < Math.min(limit, page.total) && page.items.length > 0) {
+      page = await api.listTransactionsPage(filter, Math.min(limit - items.length, 200), items.length);
+      if (gen !== generation) return;
+      items.push(...page.items);
+    }
+    history.items = items;
     history.total = page.total;
     history.incomeMinor = page.income_minor;
     history.expenseMinor = page.expense_minor;
-    syncStore();
   } catch (err) {
     if (gen === generation) history.error = errorMessage(err);
+  } finally {
+    if (gen === generation) history.loading = false;
   }
 }
 

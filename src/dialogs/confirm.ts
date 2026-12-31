@@ -14,6 +14,7 @@ export function confirmDialog(message: string, confirmLabel = 'Удалить'):
          <button class="secondary-button" data-no>Отмена</button>
          <button class="danger-button" data-yes>${escapeHtml(confirmLabel)}</button>
        </div>`,
+      () => resolve(false),
     );
     const el = document.body.lastElementChild as HTMLElement;
     el.querySelector('[data-no]')?.addEventListener('click', () => {

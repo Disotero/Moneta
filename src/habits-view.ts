@@ -52,8 +52,8 @@ function habitsMarkup(report: HabitsReport): string {
     })
     .join('');
   parts.push(`<article class="panel">
-    <div class="section-title-row"><b>Месяцы</b><small class="muted">доходы · расходы · остаток, ₽</small></div>
-    <table class="habits-table"><thead><tr><th>Месяц</th><th>Доходы</th><th>Расходы</th><th>Остаток</th><th>Δ</th></tr></thead><tbody>${monthRows}</tbody></table>
+    <div class="section-title-row"><b>Месяцы</b><small class="muted">В рублях</small></div>
+    <div class="habits-table-wrap" role="region" aria-label="Движение средств по месяцам" tabindex="0"><table class="habits-table"><thead><tr><th>Месяц</th><th>Доходы</th><th>Расходы</th><th>Остаток</th><th>Изменение</th></tr></thead><tbody>${monthRows}</tbody></table></div>
   </article>`);
 
   // Растущие и сокращающиеся категории.

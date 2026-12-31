@@ -1,106 +1,105 @@
-/**
- * lock.ts — экран блокировки приложения PIN-кодом.
- *
- * Если PIN установлен, при запуске показывается клавиатура; интерфейс
- * остаётся скрыт до правильного ввода. PIN хранится локально в базе
- * (хеш с солью) — защита «от чужих глаз», при утере PIN снять её
- * можно только удалением файла базы.
- */
+/** Экран блокировки при запуске. */
 
 import { api } from './services/api';
-import { $, renderIcons, toast } from './ui';
+import { $, renderIcons } from './ui';
+import { trapDialogTab } from './dialogs/modal';
 
-/** Показывает экран блокировки, если установлен PIN. Разрешается при успехе. */
+/** Возвращает управление приложению после правильного PIN-кода. */
 export async function maybeLock(): Promise<void> {
-  let hasPin = false;
-  try {
-    hasPin = await api.pinStatus();
-  } catch {
-    // Не удалось спросить backend (браузер без мока и т.п.) — не блокируем.
-    return;
-  }
-  if (!hasPin) return;
-
-  const screen = $('#lockScreen');
-  const shell = $('.app-shell');
-  screen.classList.remove('hidden');
-  shell.classList.add('locked');
-  renderIcons(screen);
-
-  let digits = '';
-  const dots = $('#pinDots');
+  const screen = $<HTMLElement>('#lockScreen');
+  const shell = $<HTMLElement>('.app-shell');
+  const pad = $<HTMLElement>('#pinPad');
+  const dots = $<HTMLElement>('#pinDots');
   const error = $('#pinError');
-
-  const drawDots = () => {
-    dots.querySelectorAll('span').forEach((dot, i) => {
-      dot.classList.toggle('filled', i < digits.length);
-    });
-  };
-
-  const shake = () => {
-    const card = $('.lock-card', screen) as HTMLElement;
-    card.classList.remove('shake');
-    // перезапуск анимации
-    void card.offsetWidth;
-    card.classList.add('shake');
-  };
-
-  const attempt = async () => {
-    if (digits.length < 4) {
-      error.textContent = 'PIN-код состоит минимум из 4 цифр';
-      shake();
-      return;
-    }
-    const pin = digits;
-    digits = '';
-    drawDots();
-    let ok = false;
+  // При ошибке чтения статуса нельзя считать, что PIN не установлен.
+  shell.inert = true;
+  shell.classList.add('locked');
+  for (;;) {
     try {
-      ok = await api.pinVerify(pin);
+      if (!(await api.pinStatus())) {
+        shell.classList.remove('locked');
+        shell.inert = false;
+        screen.classList.add('hidden');
+        return;
+      }
+      break;
     } catch {
-      ok = false;
+      screen.classList.remove('hidden');
+      pad.hidden = true;
+      dots.hidden = true;
+      error.textContent = 'Не удалось проверить настройки PIN-кода. ';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.textContent = 'Повторить';
+      error.append(retry);
+      retry.focus();
+      await new Promise<void>((resolve) => retry.addEventListener('click', () => resolve(), { once: true }));
+      error.textContent = '';
+      pad.hidden = false;
+      dots.hidden = false;
     }
-    if (ok) {
+  }
+  screen.classList.remove('hidden');
+  renderIcons(screen);
+  $<HTMLButtonElement>('[data-key="1"]', pad).focus();
+
+  await new Promise<void>((unlock) => {
+    let digits = '';
+    let verifying = false;
+    const drawDots = () => {
+      dots.querySelectorAll('span').forEach((dot, index) => {
+        dot.classList.toggle('filled', index < digits.length);
+      });
+    };
+    const attempt = async () => {
+      if (verifying) return;
+      if (digits.length < 4) {
+        error.textContent = 'PIN-код должен содержать не меньше 4 цифр';
+        return;
+      }
+      verifying = true;
+      const pin = digits;
+      digits = '';
+      drawDots();
+      const ok = await api.pinVerify(pin).catch(() => false);
+      verifying = false;
+      if (!ok) {
+        error.textContent = 'Неверный PIN-код';
+        return;
+      }
+      pad.removeEventListener('click', onClick);
+      document.removeEventListener('keydown', onKeydown);
       screen.classList.add('hidden');
       shell.classList.remove('locked');
-      return;
-    }
-    error.textContent = 'Неверный PIN-код';
-    shake();
-  };
-
-  const press = (key: string) => {
-    error.textContent = '';
-    if (key === 'back') {
-      digits = digits.slice(0, -1);
+      shell.inert = false;
+      $<HTMLElement>('#heading-home').focus({ preventScroll: true });
+      unlock();
+    };
+    const press = (key: string) => {
+      if (verifying) return;
+      error.textContent = '';
+      if (key === 'back') digits = digits.slice(0, -1);
+      else if (digits.length < 6) digits += key;
       drawDots();
-      return;
-    }
-    if (digits.length >= 6) return;
-    digits += key;
+    };
+    const onClick = (event: Event) => {
+      const key = (event.target as Element).closest<HTMLElement>('[data-key]')?.dataset.key;
+      if (key === 'check') void attempt();
+      else if (key) press(key);
+    };
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key === 'Tab') {
+        trapDialogTab(event, screen);
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        void attempt();
+      } else if (event.key === 'Backspace' || /^[0-9]$/.test(event.key)) {
+        event.preventDefault();
+        press(event.key === 'Backspace' ? 'back' : event.key);
+      }
+    };
+    pad.addEventListener('click', onClick);
+    document.addEventListener('keydown', onKeydown);
     drawDots();
-  };
-
-  $('#pinPad').addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement).closest('[data-key]') as HTMLElement | null;
-    if (!btn) return;
-    const key = btn.dataset.key ?? '';
-    if (key === 'check') void attempt();
-    else press(key);
   });
-
-  // Клавиатура компьютера тоже работает.
-  const onKeydown = (e: KeyboardEvent) => {
-    if (screen.classList.contains('hidden')) {
-      document.removeEventListener('keydown', onKeydown);
-      return;
-    }
-    if (e.key >= '0' && e.key <= '9') press(e.key);
-    else if (e.key === 'Backspace') press('back');
-    else if (e.key === 'Enter') void attempt();
-  };
-  document.addEventListener('keydown', onKeydown);
-
-  drawDots();
-  toast(''); // сбрасываем возможный предыдущий тост
 }

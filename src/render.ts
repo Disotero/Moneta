@@ -8,11 +8,11 @@
 
 import type { Account, CategoryShare, Goal, PeriodTotals, Transaction, Transfer, TrendPoint } from './services/api';
 import { api } from './services/api';
-import { analyticsRange, currentMonth, formatDate, monthBounds, money, percent, previousAnalyticsRange, shiftMonth, shortBucketLabel, signedMoney, todayIso } from './format';
+import { analyticsRange, currentMonth, formatDate, formatDateFull, monthBounds, monthTitle, money, percent, previousAnalyticsRange, shiftMonth, shortBucketLabel, signedMoney, todayIso } from './format';
 import { budgetFor, categoryBudgetsFor, sharesFor, store, totalsFor, trendFor, visibleCategories } from './store';
-import { applyFilter, history, historyHasMore, type HistoryFilter, type HistoryPeriod } from './history';
+import { applyFilter, history, historyHasMore, periodBounds, type HistoryFilter, type HistoryPeriod } from './history';
 import { $, $$, emptyState, escapeHtml, renderIcons } from './ui';
-import { animateProgress, countUp, staggerIn } from './motion';
+import { animateProgress, countUp } from './motion';
 import { dayBudgetInsight, forecastInsight, insightMarkup, runwayInsight, upcomingThisMonth } from './insights';
 
 const COLOR_VARS = ['green', 'blue', 'purple', 'orange', 'red'] as const;
@@ -27,30 +27,40 @@ function iconStyle(color: string): string {
 }
 
 /** Строка операции. */
-export function transactionMarkup(t: Transaction, showAccount = false): string {
+export function transactionMarkup(t: Transaction, showDate = false): string {
   const sign = t.type === 'income' ? '+' : '−';
-  const accountNote = showAccount && store.accounts.length > 1 ? ` · ${escapeHtml(t.account_name)}` : '';
-  return `<article class="transaction-row" data-id="${t.id}">
+  const detail = [showDate ? formatDate(t.date) : '', showDate && store.accounts.filter((account) => !account.is_archived).length === 1 ? '' : t.account_name, t.note].filter(Boolean).map(escapeHtml).join(' · ');
+  return `<button type="button" class="transaction-row" data-id="${t.id}">
     <span class="transaction-icon" style="${iconStyle(t.color)}"><i data-lucide="${escapeHtml(t.icon)}"></i></span>
-    <span class="transaction-info"><b>${escapeHtml(t.category_name)}</b><small>${formatDate(t.date)}${t.note ? ` · ${escapeHtml(t.note)}` : ''}${accountNote}</small></span>
+    <span class="transaction-info"><b>${escapeHtml(t.category_name)}</b><small>${detail}</small></span>
     <strong class="transaction-amount ${t.type === 'income' ? 'positive' : 'negative'}">${sign}${money(t.amount_rubles)}</strong>
-  </article>`;
+  </button>`;
 }
 
 /** Строка перевода между счетами. */
-export function transferMarkup(x: Transfer): string {
+export function transferMarkup(x: Transfer, showDate = false): string {
   const note = x.note ? ` · ${escapeHtml(x.note)}` : '';
-  return `<article class="transaction-row" data-transfer-id="${x.id}">
+  return `<button type="button" class="transaction-row" data-transfer-id="${x.id}">
     <span class="transaction-icon transfer"><i data-lucide="arrow-left-right"></i></span>
-    <span class="transaction-info"><b>Перевод</b><small>${formatDate(x.date)} · ${escapeHtml(x.from_account_name)} → ${escapeHtml(x.to_account_name)}${note}</small></span>
+    <span class="transaction-info"><b>Перевод</b><small>${showDate ? `${formatDate(x.date)} · ` : ''}${escapeHtml(x.from_account_name)} → ${escapeHtml(x.to_account_name)}${note}</small></span>
     <strong class="transaction-amount transfer-amount">${money(x.amount_rubles)}</strong>
-  </article>`;
+  </button>`;
 }
+
+let homeRequest = 0;
 
 /** Сводка: общий баланс по счетам, доходы и расходы за текущий месяц. */
 export async function renderHome(): Promise<void> {
-  const [monthFrom] = monthBounds(currentMonth());
-  const monthTotals = await totalsFor(monthFrom, todayIso());
+  const request = ++homeRequest;
+  const month = currentMonth();
+  const today = todayIso();
+  const [monthFrom] = monthBounds(month);
+  const [monthTotals, shares, latestPage] = await Promise.all([
+    totalsFor(monthFrom, today),
+    sharesFor(monthFrom, today),
+    api.listTransactionsPage({}, 3, 0).catch(() => null),
+  ]);
+  if (request !== homeRequest) return;
   // «Общий баланс» — сумма текущих балансов активных счетов, как в карточках
   // ниже и в подсказках («денег хватит до»). Баланс счёта уже включает
   // движения по кредитам и вкладам; прежняя метрика «доходы − расходы за всё
@@ -59,55 +69,68 @@ export async function renderHome(): Promise<void> {
   const activeAccounts = store.accounts.filter((a) => !a.is_archived);
   const totalBalanceMinor = activeAccounts.reduce((sum, a) => sum + a.balance_minor, 0);
   countUp($('#totalBalance') as HTMLElement, totalBalanceMinor / 100);
+  $('#homePeriod').textContent = monthTitle(month);
   $('#homeIncome').textContent = money(monthTotals.income_rubles);
   $('#homeExpense').textContent = money(monthTotals.expense_rubles);
 
-  // Категории расходов текущего месяца.
-  const shares = await sharesFor(monthFrom, todayIso());
-  const total = shares.reduce((s, x) => s + x.amount_rubles, 0);
-  $('#homeDonut .donut-center strong').textContent = money(total);
-  $('#homeLegend').innerHTML = shares.length
-    ? shares.slice(0, 4)
-        .map((s) => `<div class="legend-row"><span class="legend-dot ${s.color}"></span><span>${escapeHtml(s.name)}</span><b>${s.percent}%</b></div>`)
-        .join('')
-    : `<div class="legend-row"><span class="legend-dot green"></span><span>Нет расходов за месяц</span><b></b></div>`;
-  renderDonutSvg($('#homeDonut') as HTMLElement, shares);
+  // График и легенда используют один и тот же набор категорий.
+  const legend = $('#homeLegend');
+  const donut = $<HTMLElement>('#homeDonut');
+  donut.hidden = !shares.length;
+  legend.closest('.category-overview')?.classList.toggle('is-empty', !shares.length);
+  const total = shares.reduce((sum, share) => sum + share.amount_minor, 0);
+  const visibleShares = shares.length > 4 ? shares.slice(0, 3) : shares;
+  if (visibleShares.length < shares.length) {
+    const other = total - visibleShares.reduce((sum, share) => sum + share.amount_minor, 0);
+    visibleShares.push({
+      ...shares[3]!,
+      name: 'Остальные категории',
+      color: 'muted',
+      amount_rubles: other / 100,
+      amount_minor: other,
+      percent: total > 0 ? other * 100 / total : 0,
+    });
+  }
+  legend.innerHTML = visibleShares.length
+    ? `<p class="legend-total"><span>Всего за месяц</span><strong>${money(total / 100)}</strong></p>` +
+      visibleShares.map((share) => `<div class="legend-row"><i class="legend-dot ${share.color}"></i><span>${escapeHtml(share.name)}</span><b>${money(share.amount_rubles)}</b><span class="legend-share">${percent(share.percent, 0)}</span></div>`).join('')
+    : emptyState('pie-chart', 'В этом месяце расходов пока нет');
+  renderDonutSvg(donut, visibleShares);
 
   renderHomeAccounts();
+
+  if (latestPage) store.recentTransactions = latestPage.items;
+  const recent = recentFeed(3);
+  const recentBox = $<HTMLElement>('#recentTransactions');
+  const recentFocus = transactionFocus(recentBox);
+  recentBox.innerHTML = latestPage
+    ? recent.length
+      ? recent.map((row) => row.kind === 'tx' ? transactionMarkup(row.tx, true) : transferMarkup(row.transfer, true)).join('')
+      : emptyState('receipt', 'Добавьте первую операцию кнопкой «+»')
+    : emptyState('triangle-alert', 'Не удалось загрузить последние операции');
+  if (recentFocus) restoreTransactionFocus(recentBox, recentFocus);
+
   await renderHomeInsights();
   await renderHomePayments();
-
-  // Последние операции из всей истории (включая переводы).
-  const recent = recentFeed(3);
-  const recentBox = $('#recentTransactions') as HTMLElement;
-  recentBox.innerHTML = recent.length
-    ? recent.map((row) => (row.kind === 'tx' ? transactionMarkup(row.tx, true) : transferMarkup(row.transfer))).join('')
-    : emptyState('receipt', 'Операций пока нет');
-  staggerIn(recentBox);
 
   await renderHomeGoals();
   await renderHomeDebts();
   renderIcons();
 }
 
-/** Лента счетов с балансами. */
+/** Активные счета и их текущие балансы. */
 function renderHomeAccounts(): void {
-  const strip = $('#accountStrip');
-  const accounts = store.accounts.filter((a) => !a.is_archived);
-  if (!accounts.length) {
-    $('#accountsSection').classList.add('hidden');
-    return;
-  }
-  $('#accountsSection').classList.remove('hidden');
-  strip.innerHTML =
-    accounts.slice(0, 6).map((a) => accountChipMarkup(a)).join('') +
-    (accounts.length > 6 ? `<button class="account-strip-more" id="accountsMore">+${accounts.length - 6}</button>` : '');
+  const accounts = store.accounts.filter((account) => !account.is_archived);
+  $('#accountStrip').innerHTML = accounts.length
+    ? accounts.map(accountChipMarkup).join('')
+    : emptyState('wallet', 'Создайте счёт в управлении счетами');
 }
 
 function accountChipMarkup(a: Account): string {
   return `<button class="account-chip" data-account="${a.id}" title="Операции счёта ${escapeHtml(a.name)}">
     <span class="transaction-icon" style="${iconStyle(a.color)}"><i data-lucide="${escapeHtml(a.icon)}"></i></span>
-    <span class="account-chip-info"><b>${escapeHtml(a.name)}</b><strong class="account-balance ${a.balance_rubles < 0 ? 'negative' : ''}">${money(a.balance_rubles)}</strong></span>
+    <span class="account-chip-name">${escapeHtml(a.name)}</span>
+    <strong class="account-balance ${a.balance_rubles < 0 ? 'negative' : ''}">${money(a.balance_rubles)}</strong>
   </button>`;
 }
 
@@ -202,7 +225,7 @@ export async function renderHomeDebts(): Promise<void> {
   if (!debts.length) {
     // Серая, но кликабельная надпись: клик по списку открывает менеджер.
     box.innerHTML =
-      '<div class="empty-state empty-clickable"><i data-lucide="landmark"></i>Активных записей нет — открыть раздел</div>';
+      '<button type="button" class="text-button" data-home-debts><i data-lucide="landmark"></i>Открыть список долгов и вкладов</button>';
     return;
   }
   box.innerHTML = debts
@@ -216,15 +239,15 @@ export async function renderHomeDebts(): Promise<void> {
       const sub = isDeposit
         ? `Вклад ${money(d.remaining_rubles)} · проценты ${money(d.accrued_interest_minor / 100)}`
         : `Остаток ${money(d.remaining_rubles)} из ${money(d.principal_rubles)}`;
-      return `<article class="goal-row debt-row-home" data-id="${d.id}">
+      return `<button type="button" class="goal-row debt-row-home" data-id="${d.id}">
         <span class="transaction-icon" style="${iconStyle(d.color)}"><i data-lucide="${escapeHtml(d.icon)}"></i></span>
-        <div class="goal-info">
+        <span class="goal-info">
           <b>${title}</b>
           <small>${sub}</small>
-          <div class="progress-track"><i style="${isDeposit ? 'background:var(--green)' : ''}"></i></div>
-        </div>
+          <span class="progress-track"><i style="${isDeposit ? 'background:var(--green)' : ''}"></i></span>
+        </span>
         <strong class="goal-percent">${isDeposit ? `${d.annual_rate_percent.toFixed(1).replace('.', ',')}%` : `${progress}%`}</strong>
-      </article>`;
+      </button>`;
     })
     .join('');
   box.querySelectorAll<HTMLElement>('.progress-track i').forEach((fill, i) => {
@@ -238,18 +261,18 @@ export async function renderHomeDebts(): Promise<void> {
 }
 
 /** Строка цели с прогрессом. */
-export function goalMarkup(g: Goal): string {
+function goalMarkup(g: Goal): string {
   const doneClass = g.done ? ' goal-done' : '';
   const deadline = g.deadline ? ` · до ${formatDate(g.deadline)}` : '';
-  return `<article class="goal-row${doneClass}" data-id="${g.id}">
+  return `<button type="button" class="goal-row${doneClass}" data-id="${g.id}">
     <span class="transaction-icon" style="${iconStyle(g.color)}"><i data-lucide="${escapeHtml(g.icon)}"></i></span>
-    <div class="goal-info">
+    <span class="goal-info">
       <b>${escapeHtml(g.name)}</b>
       <small>${money(g.saved_rubles)} из ${money(g.target_rubles)}${deadline}</small>
-      <div class="progress-track"><i></i></div>
-    </div>
+      <span class="progress-track"><i></i></span>
+    </span>
     <strong class="goal-percent ${g.done ? 'positive' : ''}">${percent(g.percent, 0)}</strong>
-  </article>`;
+  </button>`;
 }
 
 /** SVG-пончик по долям категорий: дуги со stroke-dasharray. */
@@ -284,24 +307,28 @@ function cumulative(shares: CategoryShare[], current: CategoryShare): number {
   return sum / total;
 }
 
-/** Аналитика: карточки, график, структура, сравнение, тепловая карта. */
+let analyticsRequest = 0;
+
+/** Аналитика: сводка, график, структура, сравнение, тепловая карта. */
 export async function renderAnalytics(
   period: 'week' | 'month' | 'quarter' | 'year',
 ): Promise<void> {
+  const request = ++analyticsRequest;
   const [from, to] = analyticsRange(period);
   const [previousFrom, previousTo] = previousAnalyticsRange(period);
-  const totals = await totalsFor(from, to);
-  const previousTotals = await totalsFor(previousFrom, previousTo);
+  const grouping = period === 'week' || period === 'month' ? 'day' : 'month';
+  const [totals, previousTotals, points, shares] = await Promise.all([
+    totalsFor(from, to),
+    totalsFor(previousFrom, previousTo),
+    trendFor(from, to, grouping),
+    sharesFor(from, to),
+  ]);
+  if (request !== analyticsRequest) return;
   $('#analyticsIncome').textContent = money(totals.income_rubles);
   $('#analyticsExpense').textContent = money(totals.expense_rubles);
-  $('#analyticsPeriodCaption').textContent = `${formatDate(from)} — ${formatDate(to)}`;
+  $('#analyticsPeriodCaption').textContent = `${formatDateFull(from)} — ${formatDateFull(to)}`;
 
-  const grouping = period === 'week' || period === 'month' ? 'day' : 'month';
-  const points = await trendFor(from, to, grouping);
   renderLineChart(points, totals);
-  await renderHeatmap();
-
-  const shares = await sharesFor(from, to);
   const breakdown = $('#analyticsBreakdown');
   breakdown.innerHTML = shares.length
     ? shares.map((s) => `<div class="breakdown-row">
@@ -318,6 +345,7 @@ export async function renderAnalytics(
   if (titleEl) titleEl.textContent = comparisonTitle(period);
   renderComparisonPanel(totals, previousTotals, from, to, previousFrom, previousTo);
   renderIcons();
+  await renderHeatmap();
 }
 
 /** Тепловая карта расходов выбранного месяца. */
@@ -326,6 +354,7 @@ async function renderHeatmap(): Promise<void> {
   const month = heatmapMonth;
   const [from, to] = monthBounds(month);
   const points = await trendFor(from, to, 'day');
+  if (month !== heatmapMonth) return;
   const byDay = new Map(points.map((p) => [p.bucket, p.expense_minor]));
   const [y, m] = month.split('-').map(Number);
   const daysTotal = new Date(y!, m!, 0).getDate();
@@ -475,122 +504,92 @@ function comparisonCaption(previousAmount: number, currentAmount: number): strin
   return `<p class="${cls} small"><i data-lucide="${icon}"></i> Расходы ${word} на ${Math.abs(change).toFixed(1).replace('.', ',')}%</p>`;
 }
 
-/**
- * SVG-график доходов/расходов: сглаживание Catmull-Rom → безье,
- * «прорисовка» линий и тултип с перекрестием при наведении.
- */
+/** SVG-график доходов и расходов с равномерным шагом периода. */
 function renderLineChart(points: TrendPoint[], totals: PeriodTotals): void {
   const area = $('.chart-area');
-  const xLabels = $('.chart-x-labels');
   const summary = $('.chart-summary');
   const panel = $('.chart-panel');
-  if (!area || !xLabels || !summary) return;
 
-  if (points.length === 0) {
-    panel?.classList.add('is-empty');
+  panel.classList.toggle('is-empty', !points.length);
+  if (!points.length) {
     area.innerHTML = emptyState('chart-line', 'Нет операций за выбранный период');
-    xLabels.innerHTML = '';
     summary.innerHTML = '';
     return;
   }
 
-  panel?.classList.remove('is-empty');
   const maxMinor = Math.max(...points.flatMap((p) => [p.income_minor, p.expense_minor]), 1);
-  const niceMax = niceCeil(maxMinor / 100); // в рублях
-  const height = 178;
+  const niceMax = niceCeil(maxMinor / 100);
+  const height = 166;
   const width = 320;
-  const toY = (minor: number) => height - 12 - (minor / 100 / niceMax) * (height - 24);
-  const toX = (i: number) => (points.length === 1 ? width / 2 : (i / (points.length - 1)) * width);
-
-  const incomePath = smoothPath(points.map((p, i) => [toX(i), toY(p.income_minor)]));
-  const expensePath = smoothPath(points.map((p, i) => [toX(i), toY(p.expense_minor)]));
-  const areaPath = `${incomePath} L${points.length === 1 ? width / 2 : width} ${height - 12} L${points.length === 1 ? width / 2 : 0} ${height - 12}Z`;
-
+  const inset = 4;
+  const base = height - 11;
+  const toY = (minor: number) => base - minor / 100 / niceMax * (base - 11);
+  const toX = (index: number) => points.length === 1 ? width / 2 : inset + index / (points.length - 1) * (width - 2 * inset);
+  const labelStep = Math.ceil((points.length - 1) / 4) || 1;
+  const labels = points.map((point, index) => {
+    const isLast = index === points.length - 1;
+    if (!isLast && (index % labelStep !== 0 || (index > 0 && points.length - 1 - index < labelStep * 0.6))) return '';
+    const align = points.length === 1 ? '' : index === 0 ? 'axis-start' : isLast ? 'axis-end' : '';
+    return `<span class="${align}" style="left:${toX(index) / width * 100}%">${escapeHtml(shortBucketLabel(point.bucket))}</span>`;
+  }).join('');
+  const series = (minor: 'income_minor' | 'expense_minor', style: string) => {
+    const coordinates = points.map((point, index) => `${toX(index)},${toY(point[minor])}`).join(' ');
+    return points.length === 1
+      ? `<circle class="${style} chart-point" cx="${toX(0)}" cy="${toY(points[0]![minor])}" r="3"/>`
+      : `<polyline class="${style}" points="${coordinates}"/>`;
+  };
+  const axis = new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 2 });
   area.innerHTML = `
-    <div class="chart-y-labels">${[4, 3, 2, 1, 0].map((k) => `<span>${Math.round((niceMax * k) / 4 / 1000) >= 1 ? `${Math.round((niceMax * k) / 4 / 1000)}k` : Math.round((niceMax * k) / 4)}</span>`).join('')}</div>
-    <svg class="line-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="График доходов и расходов">
-      <defs><linearGradient id="greenFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--green)" stop-opacity=".2"/><stop offset="1" stop-color="var(--green)" stop-opacity="0"/></linearGradient></defs>
-      <path class="gridline" d="${[0, 1, 2, 3, 4].map((k) => `M0 ${(12 + (k * (height - 24)) / 4).toFixed(1)}H${width}`).join(' ')}"/>
-      <path class="area" d="${areaPath}"/>
-      <path class="income-line" pathLength="1" d="${incomePath}"/>
-      <path class="expense-line" pathLength="1" d="${expensePath}"/>
+    <div class="chart-y-labels" aria-hidden="true">${[4, 3, 2, 1, 0].map((k) => `<span>${axis.format(niceMax * k / 4)}</span>`).join('')}</div>
+    <svg class="line-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="График доходов и расходов. Используйте стрелки для просмотра значений." tabindex="0">
+      <path class="gridline" d="${[0, 1, 2, 3, 4].map((k) => `M0 ${11 + k * (base - 11) / 4}H${width}`).join(' ')}"/>
+      ${series('income_minor', 'income-line')}
+      ${series('expense_minor', 'expense-line')}
+      <line class="chart-hover-line" x1="0" x2="0" y1="11" y2="${base}"/>
     </svg>
-    <div class="chart-tooltip" id="chartTooltip"></div>`;
-  xLabels.innerHTML = '';
+    <div class="chart-x-labels" aria-hidden="true">${labels}</div>
+    <div class="chart-tooltip" role="status" id="chartTooltip"></div>`;
 
-  const step = Math.max(1, Math.floor(points.length / 5));
-  xLabels.innerHTML = points
-    .filter((_, i) => i % step === 0)
-    .map((p) => `<span>${escapeHtml(shortBucketLabel(p.bucket))}</span>`)
-    .join('');
-
-  attachChartTooltip(area.querySelector('.line-chart') as SVGSVGElement, points, toX, width);
-
-  const net = totals.net_rubles;
-  summary.innerHTML = `<strong>${signedMoney(net)}</strong><span class="${net >= 0 ? 'positive' : 'negative'} small">за выбранный период</span>`;
-}
-
-/** Перекрестие + тултип при наведении на график. */
-function attachChartTooltip(svg: SVGSVGElement, points: TrendPoint[], toX: (i: number) => number, width: number): void {
-  const tooltip = $('#chartTooltip') as HTMLElement;
-  let crosshair: SVGLineElement | null = null;
-
-  const show = (event: MouseEvent) => {
-    const rect = svg.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    const index = Math.round(ratio * (points.length - 1));
-    const point = points[index];
-    if (!point) return;
+  const svg = $<SVGSVGElement>('.line-chart', area);
+  const crosshair = $<SVGLineElement>('.chart-hover-line', svg);
+  const tooltip = $<HTMLElement>('#chartTooltip', area);
+  let index = 0;
+  const show = (next: number) => {
+    index = Math.max(0, Math.min(points.length - 1, next));
+    const point = points[index]!;
     const x = toX(index);
-    const xPercent = (x / width) * 100;
-
-    if (!crosshair) {
-      crosshair = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-      crosshair.setAttribute('class', 'chart-hover-line');
-      crosshair.setAttribute('y1', '8');
-      crosshair.setAttribute('y2', '170');
-      svg.appendChild(crosshair);
-    }
     crosshair.setAttribute('x1', String(x));
     crosshair.setAttribute('x2', String(x));
     crosshair.style.opacity = '1';
-
     tooltip.innerHTML = `<b>${escapeHtml(shortBucketLabel(point.bucket))}</b>
-      <span class="row"><i class="legend-dot green"></i>${money(point.income_minor / 100)}</span>
-      <span class="row"><i class="legend-dot red"></i>${money(point.expense_minor / 100)}</span>`;
+      <span class="row"><i class="legend-dot green"></i> Доходы ${money(point.income_minor / 100)}</span>
+      <span class="row"><i class="legend-dot red"></i> Расходы ${money(point.expense_minor / 100)}</span>`;
     tooltip.classList.add('show');
-    tooltip.style.left = xPercent > 60 ? 'auto' : `${Math.max(0, xPercent - 8)}%`;
-    tooltip.style.right = xPercent > 60 ? '0' : 'auto';
   };
   const hide = () => {
-    if (crosshair) crosshair.style.opacity = '0';
+    crosshair.style.opacity = '0';
     tooltip.classList.remove('show');
   };
-  svg.addEventListener('mousemove', show);
-  svg.addEventListener('mouseleave', hide);
+  svg.addEventListener('pointermove', (event) => {
+    const rect = svg.getBoundingClientRect();
+    const plotWidth = width - 2 * inset;
+    const relativeX = (event.clientX - rect.left) / rect.width * width - inset;
+    show(Math.round(relativeX / plotWidth * (points.length - 1)));
+  });
+  svg.addEventListener('pointerleave', () => {
+    if (document.activeElement !== svg) hide();
+  });
+  svg.addEventListener('focus', () => show(index));
+  svg.addEventListener('blur', hide);
+  svg.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    show(index + (event.key === 'ArrowLeft' ? -1 : 1));
+  });
+
+  summary.innerHTML = `<span>Доходы минус расходы</span><strong class="${totals.net_rubles >= 0 ? 'positive' : 'negative'}">${signedMoney(totals.net_rubles)}</strong>`;
 }
 
-/** Сглаживание Catmull-Rom → кубические безье. */
-function smoothPath(pts: [number, number][]): string {
-  if (pts.length < 2) {
-    return pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join(' ');
-  }
-  let d = `M${pts[0]![0].toFixed(1)} ${pts[0]![1].toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i += 1) {
-    const p0 = pts[Math.max(0, i - 1)]!;
-    const p1 = pts[i]!;
-    const p2 = pts[i + 1]!;
-    const p3 = pts[Math.min(pts.length - 1, i + 2)]!;
-    const c1x = p1[0] + (p2[0] - p0[0]) / 6;
-    const c1y = p1[1] + (p2[1] - p0[1]) / 6;
-    const c2x = p2[0] - (p3[0] - p1[0]) / 6;
-    const c2y = p2[1] - (p3[1] - p1[1]) / 6;
-    d += ` C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
-  }
-  return d;
-}
-
-/** Красивый верх оси Y: округление до красивого числа. */
 function niceCeil(value: number): number {
   const magnitude = 10 ** Math.floor(Math.log10(value || 1));
   return Math.ceil(value / magnitude) * magnitude;
@@ -601,7 +600,7 @@ type FeedRow = { kind: 'tx'; tx: Transaction; date: string; id: number } | { kin
 
 function recentFeed(limit: number): FeedRow[] {
   const rows: FeedRow[] = [
-    ...store.transactions.map((tx) => ({ kind: 'tx' as const, tx, date: tx.date, id: tx.id })),
+    ...store.recentTransactions.map((tx) => ({ kind: 'tx' as const, tx, date: tx.date, id: tx.id })),
     ...store.transfers.map((transfer) => ({ kind: 'transfer' as const, transfer, date: transfer.date, id: transfer.id })),
   ];
   return rows.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id).slice(0, limit);
@@ -633,13 +632,27 @@ export async function renderTransactions(): Promise<void> {
   paintTransactions();
 }
 
+function transactionFocus(container: Element): string | null {
+  const focus = document.activeElement;
+  if (!(focus instanceof HTMLElement) || !container.contains(focus) || !focus.matches('.transaction-row')) return null;
+  return focus.dataset.id ? `[data-id="${focus.dataset.id}"]` : `[data-transfer-id="${focus.dataset.transferId}"]`;
+}
+
+function restoreTransactionFocus(container: Element, selector: string): void {
+  const fallback = container.closest('.page')?.querySelector<HTMLElement>('h1');
+  (container.querySelector<HTMLElement>(selector) ?? fallback)?.focus({ preventScroll: true });
+}
+
 /** Перерисовка ленты из загруженного окна истории (без запросов). */
 export function paintTransactions(): void {
   const f = history.filter;
   const q = f.search.trim().toLowerCase();
+  const [from, to] = periodBounds(f.period);
   // Переводы — полный список (их мало, в аналитике не участвуют).
   const transfers = store.transfers.filter((x) => {
     if (f.type !== 'all' && f.type !== 'transfer') return false;
+    if (f.categoryId != null) return false;
+    if ((from && x.date < from) || (to && x.date > to)) return false;
     if (f.accountId != null && x.from_account_id !== f.accountId && x.to_account_id !== f.accountId) return false;
     if (q && !`${x.from_account_name} ${x.to_account_name} ${x.note}`.toLowerCase().includes(q)) return false;
     return true;
@@ -661,6 +674,8 @@ export function paintTransactions(): void {
   const today = todayIso();
   const list = $('#allTransactions');
   // Перерисовка не должна сбрасывать прокрутку.
+  const focusedMore = list.querySelector('[data-history-more]') === document.activeElement;
+  const focusedTransaction = transactionFocus(list);
   const scrollParent = list.closest('.page');
   const scrollTop = scrollParent?.scrollTop ?? 0;
 
@@ -683,16 +698,23 @@ export function paintTransactions(): void {
       ? Array.from(groups.entries())
           .map(
             ([date, items]) =>
-              `<div class="date-group">${date === today ? 'Сегодня' : formatDate(date)}</div>${items.map((row) => (row.kind === 'tx' ? transactionMarkup(row.tx) : transferMarkup(row.transfer))).join('')}`,
+              `<h2 class="date-group"><time datetime="${date}">${date === today ? 'Сегодня' : formatDateFull(date)}</time></h2><div class="ledger-group">${items.map((row) => (row.kind === 'tx' ? transactionMarkup(row.tx) : transferMarkup(row.transfer))).join('')}</div>`,
           )
           .join('')
-      : emptyState('receipt', 'Операций не найдено');
+      : emptyState('receipt', filtersActive ? 'По этим фильтрам операций нет' : 'Добавьте первую операцию кнопкой «+»');
     const remaining = history.total - history.items.length;
     const more = historyHasMore()
       ? `<div class="history-count">Показано ${history.items.length} из ${history.total}</div>
          <button class="secondary-button wide history-more" data-history-more ${history.loadingMore ? 'disabled' : ''}>${history.loadingMore ? 'Загрузка…' : `Показать ещё (${remaining})`}</button>`
       : '';
     list.innerHTML = body + more;
+  }
+  if (focusedTransaction) restoreTransactionFocus(list, focusedTransaction);
+  if (focusedMore) {
+    list.querySelector<HTMLElement>('[data-history-more], [data-history-retry]')?.focus({ preventScroll: true });
+    if (!list.contains(document.activeElement)) {
+      [...list.querySelectorAll<HTMLElement>('.transaction-row')].at(-1)?.focus({ preventScroll: true });
+    }
   }
   if (scrollParent) scrollParent.scrollTop = scrollTop;
   renderIcons();
@@ -705,8 +727,7 @@ export function renderCategoryFilterOptions(): void {
   select.innerHTML =
     '<option value="all">Все категории</option>' +
     store.categories
-      .filter((c) => !c.is_hidden)
-      .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
+      .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}${c.is_hidden ? ' (скрыта)' : ''}</option>`)
       .join('');
   if (current && [...select.options].some((o) => o.value === current)) select.value = current;
 }
@@ -718,57 +739,65 @@ export function renderAccountFilterOptions(): void {
   select.innerHTML =
     '<option value="all">Все счета</option>' +
     store.accounts
-      .filter((a) => !a.is_archived)
-      .map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`)
+      .map((a) => `<option value="${a.id}">${escapeHtml(a.name)}${a.is_archived ? ' (архив)' : ''}</option>`)
       .join('');
   if (current && [...select.options].some((o) => o.value === current)) select.value = current;
 }
 
+let budgetRequest = 0;
+
 /** Экран бюджета. */
 export async function renderBudget(): Promise<void> {
-  const overview = await budgetFor(store.month);
-  $('#budgetLimit').textContent = overview.total_limit_minor > 0 ? money(overview.total_limit_rubles) : 'Не задан';
+  const request = ++budgetRequest;
+  const month = store.month;
+  const today = todayIso();
+  const [from] = monthBounds(month);
+  const isCurrent = month === currentMonth();
+  const [overview, limits, rules, totals] = await Promise.all([
+    budgetFor(month),
+    categoryBudgetsFor(month),
+    isCurrent ? api.listRecurring().catch(() => []) : [],
+    isCurrent ? totalsFor(from, today) : null,
+  ]);
+  if (request !== budgetRequest) return;
+
+  const hasLimit = overview.total_limit_minor > 0;
+  $('#budgetLimit').textContent = hasLimit ? money(overview.total_limit_rubles) : 'Не задан';
   $('#budgetSpent').textContent = money(overview.spent_rubles);
+  $('#budgetLeftLabel').textContent = overview.exceeded ? 'Сверх лимита' : 'Осталось';
   const left = $('#budgetLeft');
-  left.textContent = money(overview.left_rubles);
-  left.classList.toggle('positive', !overview.exceeded);
+  left.textContent = hasLimit ? money(overview.exceeded ? (overview.spent_minor - overview.total_limit_minor) / 100 : overview.left_rubles) : '—';
+  left.classList.toggle('positive', hasLimit && !overview.exceeded);
   left.classList.toggle('negative', overview.exceeded);
-  animateProgress($('#budgetProgress') as HTMLElement, overview.used_percent);
+  const progress = $<HTMLElement>('#budgetProgress');
+  progress.classList.toggle('over-limit', overview.exceeded);
+  animateProgress(progress, overview.used_percent);
   const percentRow = $('#budgetPercent');
-  percentRow.textContent = overview.total_limit_minor > 0
-    ? `${percent(overview.used_percent_raw)} бюджета использовано`
-    : 'Лимит не задан — нажмите карандаш, чтобы установить';
+  percentRow.textContent = hasLimit ? `Использовано ${percent(overview.used_percent_raw)} лимита` : 'Установите лимит, чтобы видеть остаток';
   percentRow.classList.toggle('negative', overview.exceeded);
 
-  // Подсказки бюджета: дневной бюджет и прогноз.
-  const insightsBox = $('#budgetInsights');
-  const today = todayIso();
-  const rules = await api.listRecurring().catch(() => []);
-  const upcoming = upcomingThisMonth(rules, today);
   const parts: string[] = [];
-  const dayBudget = dayBudgetInsight(overview, today);
-  if (dayBudget) parts.push(insightMarkup(dayBudget));
-  if (store.month === currentMonth()) {
-    const [from] = monthBounds(store.month);
-    const totals = await totalsFor(from, today);
+  if (isCurrent && totals) {
+    const upcoming = upcomingThisMonth(rules, today);
+    const dayBudget = dayBudgetInsight(overview, today);
     const forecast = forecastInsight(totals.expense_rubles, overview, upcoming, today);
+    if (dayBudget) parts.push(insightMarkup(dayBudget));
     if (forecast) parts.push(insightMarkup(forecast));
   }
-  insightsBox.innerHTML = parts.join('');
+  $('#budgetInsights').innerHTML = parts.join('');
 
-  const limits = await categoryBudgetsFor(store.month);
   const list = $('#budgetCategories');
   list.innerHTML = limits.length
     ? limits
         .map(
-          (b) => `<article class="budget-category" data-id="${b.category_id}">
-            <div class="budget-category-top">
+          (b) => `<button type="button" class="budget-category" data-id="${b.category_id}">
+            <span class="budget-category-top">
               <span class="transaction-icon" style="${iconStyle(b.color)}"><i data-lucide="${escapeHtml(b.icon)}"></i></span>
               <span class="budget-category-name">${escapeHtml(b.name)}</span>
               <span class="budget-category-value">${money(b.spent_rubles)} / ${money(b.limit_rubles)}</span>
-            </div>
-            <div class="progress-track"><i style="${b.exceeded ? 'background:var(--red)' : ''}"></i></div>
-          </article>`,
+            </span>
+            <span class="progress-track"><i style="${b.exceeded ? 'background:var(--red)' : ''}"></i></span>
+          </button>`,
         )
         .join('')
     : emptyState('wallet', 'Лимиты категорий не заданы');
@@ -797,7 +826,7 @@ export function renderCategoryPicker(selectedType: 'income' | 'expense', selecte
   const selected = shown.some((c) => c.id === selectedCategory) ? selectedCategory : shown[0]!.id;
   box.innerHTML = shown
     .map(
-      (c) => `<button type="button" class="category-option ${c.id === selected ? 'selected' : ''}" data-category="${c.id}">
+      (c) => `<button type="button" class="category-option ${c.id === selected ? 'selected' : ''}" data-category="${c.id}" aria-pressed="${c.id === selected}">
         <i data-lucide="${escapeHtml(c.icon)}"></i><span>${escapeHtml(c.name)}</span>
       </button>`,
     )
@@ -807,8 +836,8 @@ export function renderCategoryPicker(selectedType: 'income' | 'expense', selecte
 }
 
 /** Заполнение счетов в модальном окне операции. */
-export function renderAccountPicker(selectedAccount: number | null): number | null {
-  const list = store.accounts.filter((a) => !a.is_archived);
+export function renderAccountPicker(selectedAccount: number | null, originalAccount?: number): number | null {
+  const list = store.accounts.filter((a) => !a.is_archived || a.id === originalAccount);
   const box = $('#accountPicker');
   if (!list.length) {
     box.innerHTML = `<div class="empty-state" style="grid-column:1/-1"><i data-lucide="wallet"></i>Счетов нет — создайте в настройках</div>`;
@@ -818,9 +847,9 @@ export function renderAccountPicker(selectedAccount: number | null): number | nu
   const selected = list.some((a) => a.id === selectedAccount) ? selectedAccount : list[0]!.id;
   box.innerHTML = list
     .map(
-      (a) => `<button type="button" class="account-option ${a.id === selected ? 'selected' : ''}" data-account="${a.id}">
+      (a) => `<button type="button" class="account-option ${a.id === selected ? 'selected' : ''}" data-account="${a.id}" aria-pressed="${a.id === selected}">
         <span class="transaction-icon" style="${iconStyle(a.color)}"><i data-lucide="${escapeHtml(a.icon)}"></i></span>
-        <b>${escapeHtml(a.name)}</b>
+        <b>${escapeHtml(a.name)}${a.is_archived ? ' (архив)' : ''}</b>
         <small>${money(a.balance_rubles)}</small>
       </button>`,
     )

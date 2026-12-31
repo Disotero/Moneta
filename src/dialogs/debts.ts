@@ -294,6 +294,7 @@ export async function addDebtWizardDialog(): Promise<boolean> {
              .join('')}
          </div>
        </div>`,
+      () => resolve(false),
     );
     const el = document.body.lastElementChild as HTMLElement;
     renderIcons(el);
@@ -355,6 +356,7 @@ export async function debtEditor(existing: Debt | null, presetKind?: DebtKind): 
          <p class="dialog-text small muted">${KIND_HINTS[kind]}.</p>
          <button class="primary-button wide submit-button" type="submit">${existing ? 'Сохранить' : 'Создать'}</button>
        </form>`,
+      () => resolve(false),
     );
     const el = document.body.lastElementChild as HTMLElement;
     let selectedKind: DebtKind = kind;
@@ -487,6 +489,7 @@ export async function debtPaymentDialog(debt: Debt): Promise<boolean> {
          <p class="dialog-text small debt-pay-preview" id="payPreview"></p>
          <button class="primary-button wide submit-button" type="submit">${isDeposit ? 'Записать движение' : 'Внести платёж'}</button>
        </form>`,
+      () => resolve(false),
     );
     const el = document.body.lastElementChild as HTMLElement;
     let op: 'topup' | 'withdrawal' | 'interest' = 'topup';

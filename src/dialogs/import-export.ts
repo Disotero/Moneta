@@ -31,9 +31,10 @@ export function importReportDialog(
   const possible = rows.filter((r) => r.status === 'possible');
   const fresh = rows.filter((r) => !r.status || r.status === 'new');
 
+  const selection = new Set(rows.flatMap((row, index) => row.status === 'duplicate' ? [] : [index]));
   const rowMarkup = (row: ImportRow, index: number): string => {
     const kind = row.status === 'duplicate' ? 'duplicate' : row.status === 'possible' ? 'possible' : 'new';
-    const checked = kind === 'duplicate' ? '' : ' checked';
+    const checked = selection.has(index) ? ' checked' : '';
     const badge =
       kind === 'duplicate'
         ? `<span class="import-badge dup">дубликат</span>`
@@ -58,7 +59,7 @@ export function importReportDialog(
 
   const errorRows = errorsList(preview.errors);
 
-  openPanelModal(
+  const dialog = openPanelModal(
     'Импорт CSV',
     `<div class="import-report">
        <p class="dialog-text">Проверено <b>${rows.length}</b> строк: новых <b>${fresh.length}</b>${possible.length ? `, похоже на существующие <b>${possible.length}</b>` : ''}${duplicates.length ? `, точных дубликатов <b class="negative">${duplicates.length}</b>` : ''}.</p>
@@ -70,36 +71,38 @@ export function importReportDialog(
        ${hiddenCount > 0 ? `<button type="button" class="text-button" id="importShowAll">Показать все ${rows.length} строк</button>` : ''}
        <div class="dialog-buttons">
          <button class="secondary-button" data-cancel>Отмена</button>
-         <button class="primary-button" data-apply>Импортировать <span id="importSelectedCount">${rows.length - duplicates.length}</span></button>
+         <button class="primary-button" data-apply>Импортировать <span id="importSelectedCount">${selection.size}</span></button>
        </div>
      </div>`,
   );
   const el = document.body.lastElementChild as HTMLElement;
 
-  const selectedCount = (): number =>
-    el.querySelectorAll<HTMLInputElement>('.import-row-check:checked').length;
-  const applyButton = el.querySelector('[data-apply]') as HTMLButtonElement;
-  el.addEventListener('change', (e) => {
-    const target = e.target as HTMLInputElement;
-    if (target.classList.contains('import-row-check')) {
-      el.querySelector('#importSelectedCount')!.textContent = String(selectedCount());
-    }
+  const applyButton = el.querySelector<HTMLButtonElement>('[data-apply]')!;
+  const updateCount = () => {
+    el.querySelector('#importSelectedCount')!.textContent = String(selection.size);
+    applyButton.disabled = selection.size === 0;
+  };
+  updateCount();
+  el.addEventListener('change', (event) => {
+    const checkbox = event.target as HTMLInputElement;
+    if (!checkbox.classList.contains('import-row-check')) return;
+    const index = Number(checkbox.dataset.index);
+    if (checkbox.checked) selection.add(index);
+    else selection.delete(index);
+    updateCount();
   });
 
-  el.querySelector('#importShowAll')?.addEventListener('click', (e) => {
-    (e.currentTarget as HTMLElement).remove();
-    el.querySelector('#importRows')!.innerHTML = rows.map(rowMarkup).join('');
+  el.querySelector('#importShowAll')?.addEventListener('click', (event) => {
+    (event.currentTarget as HTMLElement).remove();
+    const rowList = el.querySelector('#importRows')!;
+    rowList.innerHTML = rows.map(rowMarkup).join('');
+    rowList.querySelector<HTMLInputElement>('.import-row-check')?.focus();
   });
-  el.querySelector('[data-cancel]')?.addEventListener('click', () => el.remove());
+  el.querySelector('[data-cancel]')?.addEventListener('click', dialog.close);
   applyButton.addEventListener('click', () => {
-    const indexes = Array.from(el.querySelectorAll<HTMLInputElement>('.import-row-check:checked')).map(
-      (input) => Number(input.dataset.index),
-    );
-    if (indexes.length === 0) return;
-    el.remove();
-    const selected = indexes
-      .map((i) => rows[i])
-      .filter((row): row is ImportRow => row !== undefined);
+    if (!selection.size) return;
+    const selected = rows.filter((_, index) => selection.has(index));
+    dialog.close();
     onApply(selected);
   });
 };
@@ -130,6 +133,7 @@ export function exportRangeDialog(): Promise<{ from: string; to: string } | 'all
            <button type="submit" class="primary-button">Экспортировать период</button>
          </div>
        </form>`,
+      () => resolve(null),
     );
     const el = document.body.lastElementChild as HTMLElement;
     el.querySelector('[data-no]')?.addEventListener('click', () => {

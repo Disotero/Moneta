@@ -141,6 +141,7 @@ export function accountEditor(existing: Account | null): Promise<boolean> {
          </div>
          <button class="primary-button wide submit-button" type="submit">${existing ? 'Сохранить' : 'Создать счёт'}</button>
        </form>`,
+      () => resolve(false),
     );
     const el = document.body.lastElementChild as HTMLElement;
     let icon: string = existing?.icon ?? ACCOUNT_ICONS[0] ?? 'wallet';
@@ -198,6 +199,7 @@ export function transferDialog(defaultFrom: number | null = null): Promise<boole
          </div>
          <button class="primary-button wide submit-button" type="submit">Перевести</button>
        </form>`,
+      () => resolve(false),
     );
     const el = document.body.lastElementChild as HTMLElement;
     const accounts = store.accounts.filter((a) => !a.is_archived);

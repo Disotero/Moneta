@@ -9,7 +9,7 @@
 
 import { openPanelModal } from './modal';
 import { escapeHtml, toast } from '../ui';
-import { money, todayIso } from '../format';
+import { parseMinor, todayIso } from '../format';
 import { api, type PlannedInput, type PlannedOperation, type TxType } from '../services/api';
 import { store, visibleCategories } from '../store';
 
@@ -29,17 +29,17 @@ function plannedFormDialog(existing: PlannedOperation | null, onSaved: () => voi
   const initialType: TxType = existing?.type ?? 'expense';
   const title = existing ? 'Изменить запись' : 'Запланировать операцию';
 
-  openPanelModal(
+  const dialog = openPanelModal(
     title,
     `<form id="plannedForm">
        <div class="segmented type-switch" id="plannedTypeSwitch">
-         <button type="button" class="selected" data-type="expense">Расход</button>
-         <button type="button" data-type="income">Доход</button>
+         <button type="button" class="${initialType === 'expense' ? 'selected' : ''}" aria-pressed="${initialType === 'expense'}" data-type="expense">Расход</button>
+         <button type="button" class="${initialType === 'income' ? 'selected' : ''}" aria-pressed="${initialType === 'income'}" data-type="income">Доход</button>
        </div>
        <label class="field-label" for="plannedTitle">Что ожидается</label>
-       <input id="plannedTitle" type="text" maxlength="80" placeholder="Например: аренда, зарплата, крупная покупка" value="${escapeHtml(existing?.title ?? '')}">
+       <input id="plannedTitle" type="text" class="dialog-input" autofocus maxlength="80" placeholder="Например: аренда, зарплата, крупная покупка" value="${escapeHtml(existing?.title ?? '')}">
        <label class="field-label" for="plannedAmount">Сумма</label>
-       <div class="amount-input-wrap"><input id="plannedAmount" type="number" min="0.01" step="0.01" placeholder="0" required value="${existing ? existing.amount_rubles : ''}"><span>₽</span></div>
+       <div class="amount-input-wrap"><input id="plannedAmount" type="text" inputmode="decimal" placeholder="0" required value="${existing ? existing.amount_rubles : ''}"><span>₽</span></div>
        <label class="field-label" for="plannedCategory">Категория</label>
        <select id="plannedCategory" class="dialog-input"></select>
        <label class="field-label" for="plannedAccount">Счёт</label>
@@ -80,14 +80,15 @@ function plannedFormDialog(existing: PlannedOperation | null, onSaved: () => voi
   el.querySelectorAll<HTMLButtonElement>('#plannedTypeSwitch button').forEach((btn) => {
     btn.addEventListener('click', () => {
       currentType = (btn.dataset.type as TxType) ?? 'expense';
-      el.querySelectorAll('#plannedTypeSwitch button').forEach((b) =>
-        b.classList.toggle('selected', b === btn),
-      );
+      el.querySelectorAll('#plannedTypeSwitch button').forEach((button) => {
+        button.classList.toggle('selected', button === btn);
+        button.setAttribute('aria-pressed', String(button === btn));
+      });
       fillCategories();
     });
   });
 
-  el.querySelector('[data-cancel]')?.addEventListener('click', () => el.remove());
+  el.querySelector('[data-cancel]')?.addEventListener('click', dialog.close);
   el.querySelector('#plannedForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const amountInput = el.querySelector('#plannedAmount') as HTMLInputElement;
@@ -95,34 +96,37 @@ function plannedFormDialog(existing: PlannedOperation | null, onSaved: () => voi
     const noteInput = el.querySelector('#plannedNote') as HTMLInputElement;
     const dateInput = el.querySelector('#plannedDate') as HTMLInputElement;
     const accountSelect = el.querySelector('#plannedAccount') as HTMLSelectElement;
-    const amount = Number(amountInput.value);
-    if (!Number.isFinite(amount) || amount <= 0) {
-      toast('Введите сумму больше нуля');
+    const submit = el.querySelector<HTMLButtonElement>('[type="submit"]')!;
+    if (submit.disabled) return;
+    const amount = parseMinor(amountInput.value);
+    if (amount == null || amount <= 0) {
+      toast('Введите положительную сумму в рублях с точностью до копеек');
+      amountInput.focus();
       return;
     }
     const input: PlannedInput = {
       type: currentType,
       title: titleInput.value.trim(),
       category_id: Number(categorySelect.value),
-      amount_rubles: amountInput.value.trim(),
+      amount_rubles: String(amount / 100),
       account_id: accountSelect.value ? Number(accountSelect.value) : null,
       due_date: dateInput.value || today,
       note: noteInput.value.trim(),
     };
+    submit.disabled = true;
     try {
       if (existing) {
         await api.updatePlanned(existing.id, input);
       } else {
         await api.createPlanned(input);
       }
-      el.remove();
+      dialog.close();
       onSaved();
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Не удалось сохранить запись');
+    } finally {
+      submit.disabled = false;
     }
   });
 
-  // Пояснение под формой: доступный остаток не показываем — балансы
-  // остаются фактом, план отдельный.
-  void money; // money используется в подписях заголовка при будущих доработках
 }

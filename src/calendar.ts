@@ -12,12 +12,18 @@ import { api, type CalendarEntry, type Forecast, type PlannedOperation } from '.
 import { $$, escapeHtml, renderIcons, toast } from './ui';
 import { money, formatDateFull, todayIso } from './format';
 import { confirmDialog } from './dialogs/confirm';
-import { editPlannedDialog } from './dialogs/planned';
+import { createPlannedDialog, editPlannedDialog } from './dialogs/planned';
 
 /** Выбранный горизонт календаря. */
 export type CalendarDays = 'month' | 30 | 60 | 90;
 
 let currentDays: CalendarDays = 30;
+let calendarRequest = 0;
+let onConfirmed: (() => Promise<void>) | undefined;
+
+export function onCalendarTransaction(callback: () => Promise<void>): void {
+  onConfirmed = callback;
+}
 
 /** Человеческая подпись статуса события. */
 const STATUS_LABEL: Record<string, string> = {
@@ -54,19 +60,37 @@ function calendarRange(days: CalendarDays, today: string): { from: string; to: s
 
 /** Загрузка и отрисовка календаря. Вызывается при открытии страницы и после действий. */
 export async function refreshCalendar(): Promise<void> {
+  const request = ++calendarRequest;
   const today = todayIso();
   const range = calendarRange(currentDays, today);
+  const horizon = Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86_400_000) + 1;
   const caption = document.querySelector('#calendarRangeCaption');
   if (caption) caption.textContent = `${formatDateFull(range.from)} — ${formatDateFull(range.to)}`;
 
   try {
-    const [forecast, calendar] = await Promise.all([
-      api.forecastDays(currentDays === 'month' ? 31 : Number(currentDays)),
+    const [forecast, calendar, planned] = await Promise.all([
+      api.forecastDays(horizon),
       api.calendarRange(range.from, range.to),
+      api.listPlanned().catch(() => []),
     ]);
+    if (request !== calendarRequest) return;
     renderForecast(forecast);
-    renderEntries(calendar.entries);
+    const overdue: CalendarEntry[] = planned.filter((item) => item.effective_status === 'overdue').map((item) => ({
+      date: item.due_date,
+      kind: item.type,
+      source: 'planned',
+      source_id: item.id,
+      title: item.title || item.category_name,
+      category_id: item.category_id,
+      amount_minor: item.amount_minor,
+      amount_rubles: item.amount_rubles,
+      status: item.effective_status,
+    }));
+    renderEntries([...overdue, ...calendar.entries]);
   } catch (err) {
+    if (request !== calendarRequest) return;
+    const forecast = document.querySelector('#calendarForecast');
+    if (forecast) forecast.textContent = '';
     const host = document.querySelector('#calendarEntries');
     if (host) {
       host.innerHTML = `<div class="calendar-empty">${escapeHtml(
@@ -79,9 +103,11 @@ export async function refreshCalendar(): Promise<void> {
 /** Переключение периода. */
 export function setCalendarDays(days: CalendarDays): void {
   currentDays = days;
-  $$('#calendarPeriod button').forEach((b) =>
-    b.classList.toggle('selected', (b as HTMLElement).dataset.days === String(days)),
-  );
+  $$<HTMLButtonElement>('#calendarPeriod button').forEach((button) => {
+    const selected = button.dataset.days === String(days);
+    button.classList.toggle('selected', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
   void refreshCalendar();
 }
 
@@ -224,15 +250,14 @@ function entryMarkup(entry: CalendarEntry): string {
   const badge = STATUS_LABEL[entry.status] ?? entry.status;
   const source = SOURCE_LABEL[entry.source] ?? entry.source;
   const statusClass = entry.status;
-  const isPlanned = entry.source === 'planned';
-  const actions = isPlanned
+  const pending = ['planned', 'due', 'overdue'].includes(entry.status);
+  const actions = entry.source === 'planned'
     ? `<span class="calendar-actions">
-        ${entry.status === 'planned' ? `<button class="text-button" data-planned-action="confirm" data-id="${entry.source_id}">Выполнить</button>
+        ${pending ? `<button class="text-button" data-planned-action="confirm" data-id="${entry.source_id}">Выполнить</button>
         <button class="text-button" data-planned-action="cancel" data-id="${entry.source_id}">Отменить</button>` : ''}
         ${entry.status === 'cancelled' ? `<button class="text-button" data-planned-action="restore" data-id="${entry.source_id}">Вернуть</button>` : ''}
-        ${entry.status === 'planned' || entry.status === 'cancelled' ? `<button class="text-button" data-planned-action="edit" data-id="${entry.source_id}">Изменить</button>
+        ${pending || entry.status === 'cancelled' ? `<button class="text-button" data-planned-action="edit" data-id="${entry.source_id}">Изменить</button>
         <button class="text-button" data-planned-action="delete" data-id="${entry.source_id}">Удалить</button>` : ''}
-        ${entry.status === 'done' && entry.category_id ? '' : ''}
       </span>`
     : '';
   return `<div class="calendar-entry source-${entry.source} status-${statusClass}">
@@ -256,6 +281,7 @@ export async function plannedAction(action: string | undefined, id: number): Pro
       );
       if (!ok) return;
       await api.confirmPlanned(id);
+      await onConfirmed?.();
     } else if (action === 'cancel') {
       await api.setPlannedStatus(id, 'cancelled');
     } else if (action === 'restore') {
@@ -285,9 +311,7 @@ export async function plannedAction(action: string | undefined, id: number): Pro
   }
 }
 
-/** Диалог создания запланированной операции подключается отдельно. */
-export async function openPlannedDialog(): Promise<void> {
-  const { createPlannedDialog } = await import('./dialogs/planned');
+export function openPlannedDialog(): void {
   createPlannedDialog(() => void refreshCalendar());
 }
 

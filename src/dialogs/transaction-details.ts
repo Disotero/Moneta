@@ -4,9 +4,11 @@
  */
 
 import { openPanelModal } from './modal';
+import { confirmDialog } from './confirm';
+import { store } from '../store';
 import { api, type Transaction, type Transfer } from '../services/api';
 import { formatDateFull, money } from '../format';
-import { escapeHtml, renderIcons, toastWithAction } from '../ui';
+import { escapeHtml, renderIcons, toast, toastWithAction } from '../ui';
 
 export function transactionDetails(
   t: Transaction,
@@ -73,12 +75,18 @@ export function transactionDetails(
     onEdit(t);
   });
   el.querySelector('[data-delete]')?.addEventListener('click', async () => {
+    const archived = store.accounts.some((account) => account.id === t.account_id && account.is_archived);
+    if (archived && !await confirmDialog('Операция относится к архивному счёту. Отменить удаление будет нельзя.', 'Удалить операцию')) return;
     handle.close();
-    // Удаление сразу + тост с отменой: меньше диалогов, быстрее поток.
     try {
       await api.deleteTransaction(t.id);
       await onDeleted();
-      toastWithAction(`Удалено: ${t.category_name} · ${money(t.amount_rubles)}`, {
+      const message = `Удалено: ${t.category_name} · ${money(t.amount_rubles)}`;
+      if (archived) {
+        toast(message);
+        return;
+      }
+      toastWithAction(message, {
         label: 'Отменить',
         onClick: async () => {
           try {
@@ -121,13 +129,19 @@ export function transferDetails(x: Transfer, onDeleted: () => void | Promise<voi
   );
   renderIcons();
   const el = document.body.lastElementChild as HTMLElement;
-  el.querySelector('[data-close]')?.addEventListener('click', () => handle.close());
   el.querySelector('[data-delete]')?.addEventListener('click', async () => {
+    const archived = store.accounts.some((account) => account.is_archived && (account.id === x.from_account_id || account.id === x.to_account_id));
+    if (archived && !await confirmDialog('Один из счетов перевода в архиве. Отменить удаление будет нельзя.', 'Удалить перевод')) return;
     handle.close();
     try {
       await api.deleteTransfer(x.id);
       await onDeleted();
-      toastWithAction(`Удалён перевод: ${x.from_account_name} → ${x.to_account_name} · ${money(x.amount_rubles)}`, {
+      const message = `Удалён перевод: ${x.from_account_name} → ${x.to_account_name} · ${money(x.amount_rubles)}`;
+      if (archived) {
+        toast(message);
+        return;
+      }
+      toastWithAction(message, {
         label: 'Отменить',
         onClick: async () => {
           try {

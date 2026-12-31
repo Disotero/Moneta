@@ -4,9 +4,8 @@
  * Единственный источник истины — SQLite через api.ts; этот модуль лишь
  * держит загруженные данные, чтобы не дёргать backend на каждый рендер.
  *
- * Операции живут в постраничном контроллере history.ts: store.transactions
- * — зеркало загруженного окна (свежие страницы), а не вся история. Полная
- * история после каждого действия не перезагружается.
+ * История загружается постранично в history.ts. Для главной хранятся
+ * отдельно последние операции без фильтров.
  */
 
 import {
@@ -26,8 +25,7 @@ import {
 import { ALL_TIME_FROM, ALL_TIME_TO, analyticsRange, currentMonth } from './format';
 
 export interface Store {
-  /** Загруженное окно истории (зеркало history.items), не вся история. */
-  transactions: Transaction[];
+  recentTransactions: Transaction[];
   categories: Category[];
   accounts: Account[];
   transfers: Transfer[];
@@ -38,7 +36,7 @@ export interface Store {
 }
 
 export const store: Store = {
-  transactions: [],
+  recentTransactions: [],
   categories: [],
   accounts: [],
   transfers: [],
@@ -68,7 +66,7 @@ export function invalidateAnalytics(): void {
 /** Перезагрузка справочников и переводов. Операции — постранично в history.ts. */
 export async function loadCore(): Promise<void> {
   store.categories = await api.listCategories();
-  store.accounts = await api.listAccounts();
+  store.accounts = await api.listAccounts(true);
   store.transfers = await api.listTransfers();
 }
 

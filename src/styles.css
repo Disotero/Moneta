@@ -16,26 +16,26 @@
   font-family: Inter, "Segoe UI", Arial, sans-serif;
   font-variant-numeric: tabular-nums;
   color-scheme: dark;
-  --bg0: #101412;   /* фон страницы за окном */
-  --bg1: #161b19;   /* фон приложения */
-  --bg2: #1c2320;   /* панели */
-  --bg3: #232c27;   /* поднятые панели, поля ввода */
-  --bg4: #2d3832;   /* плитки иконок */
-  --line: #35413a;
-  --line-strong: #516158;
-  --text: #edf2ef;
-  --text2: #cbd6cf;
-  --muted: #a8b8ae;
-  --muted2: #a1afa6;
-  --green: #8bd4ad;
-  --red: #f08e89;
-  --blue: #93b7f4;
-  --purple: #b99add;
-  --orange: #e7ab73;
+  --bg0: #0f1216;   /* фон страницы за окном */
+  --bg1: #171a20;   /* фон приложения */
+  --bg2: #1e222a;   /* панели */
+  --bg3: #252a33;   /* поднятые панели, поля ввода */
+  --bg4: #2e3440;   /* плитки иконок */
+  --line: #363d49;
+  --line-strong: #454e5c;
+  --text: #eef1f5;
+  --text2: #c3cad4;
+  --muted: #99a3b2;
+  --muted2: #7f8996;
+  --green: #58c28e;
+  --red: #ee777b;
+  --blue: #6598e8;
+  --purple: #aa83df;
+  --orange: #e99a61;
   --accent: var(--green);
-  --active-bg: #263d32;
+  --active-bg: var(--bg4);
   --danger: #c0474f;
-  --on-accent: #161b19;
+  --on-accent: #171a20;
 
   --r-sm: 6px;
   --r-md: 8px;
@@ -57,24 +57,24 @@
 
 html[data-theme='light'] {
   color-scheme: light;
-  --bg0: #e9eee9;
-  --bg1: #f7f9f6;
+  --bg0: #e9edf2;
+  --bg1: #f6f8fa;
   --bg2: #ffffff;
-  --bg3: #eef2ed;
-  --bg4: #e4ebe4;
-  --line: #d6e0d7;
-  --line-strong: #a8b9ae;
-  --text: #1e2b23;
-  --text2: #394a40;
-  --muted: #516358;
-  --muted2: #52665a;
-  --green: #116241;
-  --red: #a83539;
-  --blue: #315fa6;
-  --purple: #7046a8;
-  --orange: #945117;
+  --bg3: #f1f4f8;
+  --bg4: #e7ecf2;
+  --line: #dde3ea;
+  --line-strong: #c6cfda;
+  --text: #1d2530;
+  --text2: #3c4857;
+  --muted: #64707f;
+  --muted2: #7c8795;
+  --green: #27996b;
+  --red: #d65560;
+  --blue: #4680d1;
+  --purple: #8b62cf;
+  --orange: #d1793c;
   --on-accent: #ffffff;
-  --active-bg: #deeee3;
+  --active-bg: var(--bg4);
   --danger: #c0474f;
   --sh-2: 0 24px 70px #1a243038;
   --sh-pop: 0 14px 36px #1a243040;
@@ -277,7 +277,6 @@ h2 { font-size: 15px; line-height: 1.3; letter-spacing: -0.1px; font-weight: 600
 .balance-card {
   background: var(--bg2);
   border: 1px solid var(--line);
-  border-top: 2px solid var(--accent);
   border-radius: var(--r-lg);
   padding: 16px 18px;
 }
@@ -807,15 +806,14 @@ button.setting-row:hover { color: var(--text); background: var(--bg3); }
 /* ---------- 13. Нижняя навигация ---------- */
 
 .bottom-nav {
-  height: 57px;
+  height: 70px;
   flex-shrink: 0;
   border-top: 1px solid var(--line);
-  background: var(--bg1);
+  background: color-mix(in srgb, var(--bg1) 88%, var(--bg2));
   display: flex;
   align-items: center;
-  justify-content: space-evenly;
-  gap: 3px;
-  padding: 5px 12px;
+  justify-content: space-around;
+  padding: 5px 8px 7px;
   z-index: 5;
 }
 .nav-item {
@@ -838,22 +836,21 @@ button.setting-row:hover { color: var(--text); background: var(--bg3); }
 .nav-item:hover { color: var(--text2); }
 .nav-item:active { transform: scale(0.94); }
 .nav-item svg { width: 19px; height: 19px; stroke-width: 1.8; }
-.nav-item.active { color: var(--accent); background: var(--active-bg); font-weight: 600; }
+.nav-item.active { color: var(--text); font-weight: 600; }
 .nav-item.active svg { stroke-width: 2.4; }
 .nav-add {
-  width: 40px;
-  height: 40px;
-  flex: none;
-  margin-left: 7px;
-  border-radius: var(--r-sm);
+  width: 43px;
+  height: 43px;
+  border-radius: 50%;
   border: 0;
-  background: var(--accent);
+  background: var(--text);
   color: var(--on-accent);
   display: grid;
   place-items: center;
-  transition: transform var(--t) var(--ease);
+  box-shadow: 0 3px 14px #0005;
+  transition: transform var(--t) var(--ease), box-shadow var(--t) var(--ease);
 }
-.nav-add:hover { filter: brightness(1.09); }
+.nav-add:hover { transform: translateY(-1px); box-shadow: 0 5px 18px #0006; }
 .nav-add:active { transform: scale(0.93); }
 .nav-add svg { width: 23px; height: 23px; stroke-width: 2.2; }
 
@@ -1467,7 +1464,6 @@ html[data-theme='light'] .lock-screen { background: #f4f6faf2; }
   .donut { display: none; }
   .about-updates { flex-wrap: wrap; }
   .category-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .nav-add { margin-left: 0; }
 }
 @media (max-height: 700px) {
   .page { padding-block-start: 14px; }

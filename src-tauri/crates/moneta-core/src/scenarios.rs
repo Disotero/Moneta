@@ -410,12 +410,19 @@ pub fn expense_change_scenario(
 
 /// Сегодняшняя дата внутри ядра (команды Tauri передают локальную, но
 /// сценарии — чистые функции без состояния).
+#[cfg(not(test))]
 fn today_local_default() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     crate::analytics::date_from_epoch((secs / 86_400) as i64)
+}
+
+#[cfg(test)]
+fn today_local_default() -> String {
+    // Фиксируем границу года, чтобы три полных месяца всегда были октябрём–декабрём.
+    "2027-01-01".into()
 }
 
 #[cfg(test)]
@@ -555,7 +562,7 @@ mod tests {
         let salary = category(&conn, "Зарплата");
         let food = category(&conn, "Продукты");
         // За три прошлых месяца: +10 000 чистыми в месяц.
-        for month in ["2026-09", "2026-10", "2026-11"] {
+        for month in ["2026-10", "2026-11", "2026-12"] {
             tx(&conn, "income", salary, "40000", &format!("{month}-10"));
             tx(&conn, "expense", food, "30000", &format!("{month}-15"));
         }
@@ -586,7 +593,7 @@ mod tests {
     fn expense_change_scales_category_average() {
         let conn = open_in_memory().unwrap();
         let food = category(&conn, "Продукты");
-        for month in ["2026-09", "2026-10", "2026-11"] {
+        for month in ["2026-10", "2026-11", "2026-12"] {
             tx(&conn, "expense", food, "10000", &format!("{month}-15"));
         }
         let input = ExpenseChangeInput {
